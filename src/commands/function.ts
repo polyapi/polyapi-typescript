@@ -35,6 +35,10 @@ export const addOrUpdateCustomFunction = async (
   visibility: string | undefined,
   ignoreDependencies: boolean | undefined,
   skipGenerate: boolean | undefined,
+  { executionMode, continuousInvocation }: Pick<
+    FunctionDetailsDto,
+    'executionMode' | 'continuousInvocation'
+  > = {},
 ) => {
   loadConfig(polyPath);
 
@@ -115,6 +119,9 @@ export const addOrUpdateCustomFunction = async (
       if (cachePolyLibrary !== undefined)
         other.cachePolyLibrary = cachePolyLibrary;
       if (image) other.image = image;
+      if (executionMode !== undefined) other.executionMode = executionMode;
+      if (continuousInvocation !== undefined)
+        other.continuousInvocation = continuousInvocation;
       customFunction = await createOrUpdateServerFunction(
         deployedContext,
         name,
