@@ -266,6 +266,18 @@ void yargs
             describe: 'Optional API key for server functions',
             type: 'string',
           })
+          .option('execution-mode', {
+            describe: 'Server function execution mode',
+            type: 'string',
+            choices: ['request', 'continuous'] as const,
+            requiresArg: true,
+          })
+          .option('continuous-invocation', {
+            describe: 'Allow calls to a continuous server function',
+            type: 'string',
+            choices: ['true', 'false'] as const,
+            requiresArg: true,
+          })
           .option('cache-poly-library', {
             describe:
               'Server function only - cache the poly library to improve function performance',
@@ -297,6 +309,8 @@ void yargs
         generateContexts,
         skipGenerate,
         executionApiKey,
+        executionMode,
+        continuousInvocation,
         cachePolyLibrary,
         image,
         visibility,
@@ -321,6 +335,9 @@ void yargs
           ? 'Invalid value for `logs` option.'
           : executionApiKey && !validateUUID(executionApiKey)
           ? 'Invalid value for `execution-api-key`. Must be a valid PolyAPI Key.'
+          : !server &&
+            (executionMode !== undefined || continuousInvocation !== undefined)
+          ? 'Options `execution-mode` and `continuous-invocation` are only for server functions (--server).'
           : cachePolyLibrary && !server
           ? 'Option `cache-poly-library` is only for server functions (--server).'
           : image && !server
@@ -365,6 +382,13 @@ void yargs
           visibility,
           ignoreDependencies,
           skipGenerate,
+          {
+            executionMode,
+            continuousInvocation:
+              continuousInvocation === undefined
+                ? undefined
+                : continuousInvocation === 'true',
+          },
         );
       },
     );
