@@ -206,6 +206,9 @@ export const App = () => {
     expect(root).toMatchObject({
       sourceCode: appSource,
       imports: ['myapp.Button'],
+      internalDependencies: {
+        componentFunction: [{ path: 'myapp.Button', id: 'fn-myapp-Button' }],
+      },
     });
     expect(root.sourceCode).toContain("from 'polyapi'");
     expect(extraPackages(root.npmSpecifiers)).toEqual([]);
@@ -232,6 +235,9 @@ export const App = () => {
     const root = await compileFile('src/App.tsx');
 
     expect(root.imports).toEqual(['myapp.polySession']);
+    expect(root.internalDependencies).toEqual({
+      componentFunction: [{ path: 'myapp.polySession', id: 'fn-myapp-polySession' }],
+    });
     expect(root.code).toContain('poly:myapp.polySession');
     expect(root.code).toContain('createPolySession');
   });
@@ -251,6 +257,10 @@ export const App = () => {
     const root = await compileFile('src/App.tsx');
 
     expect(root.imports).toEqual(['myapp.Button']);
+    expect(root.internalDependencies).toEqual({
+      componentFunction: [{ path: 'myapp.Button', id: 'fn-myapp-Button' }],
+      serverFunction: [{ path: 'orders.create', id: ORDERS_CREATE_ID }],
+    });
     expect(root.code).toContain('poly:myapp.Button');
     expect(root.code).toContain('orders.create');
     expect(root.code).toContain(
@@ -258,8 +268,50 @@ export const App = () => {
     );
     expect(root.code).not.toContain('/api/functions/server/orders.create/');
     expect(root.code).not.toMatch(npmImportPattern('polyapi'));
-    expect(root.imports).not.toContain('orders.create');
+    expect(root.internalDependencies?.componentFunction?.map((dep) => dep.path)).not.toContain(
+      'orders.create',
+    );
     expect(extraPackages(root.npmSpecifiers)).toEqual([]);
+  });
+
+  test('a public server function is stored as publicServerFunction', async () => {
+    const specs = [
+      polySpec('componentFunction', 'myapp.Button'),
+      {
+        ...polySpec('serverFunction', 'orders.create', ORDERS_CREATE_ID),
+        visibilityMetadata: {
+          visibility: 'PUBLIC',
+          foreignTenantName: 'acme',
+          foreignEnvironmentName: 'prod',
+        },
+      },
+    ] as Specification[];
+    jest.spyOn(utils, 'getCachedSpecs').mockReturnValue(specs);
+    jest.spyOn(api, 'getSpecs').mockResolvedValue(specs);
+    writeComponents({
+      'src/App.tsx': `import React from 'react';
+import poly from 'polyapi';
+
+export const App = () => {
+  const run = () => poly.orders.create();
+  return <poly.myapp.Button label="go" onClick={run} />;
+};
+`,
+    });
+
+    const root = await compileFile('src/App.tsx');
+
+    expect(root.internalDependencies).toEqual({
+      componentFunction: [{ path: 'myapp.Button', id: 'fn-myapp-Button' }],
+      publicServerFunction: [
+        {
+          path: 'orders.create',
+          id: ORDERS_CREATE_ID,
+          tenantName: 'acme',
+          environmentName: 'prod',
+        },
+      ],
+    });
   });
 
   test('an api function executes on the current origin', async () => {
@@ -277,6 +329,12 @@ export const App = () => {
     const root = await compileFile('src/App.tsx');
 
     expect(root.imports).toEqual([]);
+    expect(root.internalDependencies).toEqual({
+      apiFunction: [
+        { path: 'OOB.polyapi.serverFunctions.list', id: LIST_FUNCTIONS_ID },
+      ],
+    });
+    expect(root.internalDependencies).not.toHaveProperty('componentFunction');
     expect(root.code).toContain(
       `/api/functions/api/${LIST_FUNCTIONS_ID}/execute`,
     );
@@ -313,6 +371,7 @@ export const App = () => <div>hello</div>;
     expect(root.code).toContain('poly:vendor');
     expect(root.code).not.toContain('poly:app-vendor');
     expect(root.code).not.toMatch(npmImportPattern('react'));
+    expect(root.internalDependencies).toBeNull();
     expect(extraPackages(root.npmSpecifiers)).toEqual([]);
   });
 

@@ -2,7 +2,11 @@ import ts from 'typescript';
 import { getSpecs } from '../api';
 import { DEFAULT_POLY_PATH } from '../constants';
 import { getDependencies, getTSBaseUrl } from '../transpiler';
-import { Specification } from '../types';
+import {
+  PolyInternalDependencies,
+  PolyInternalDependency,
+  Specification,
+} from '../types';
 import { getCachedSpecs, getPolyLibPath, writeCachedSpecs } from '../utils';
 
 const POLY_PACKAGE = 'polyapi';
@@ -272,6 +276,7 @@ type ClientCall = {
   relativePath: string;
   url: string;
   argNames: string[];
+  spec: Specification;
 };
 
 const argumentNames = (spec: Specification): string[] => {
@@ -282,6 +287,49 @@ const argumentNames = (spec: Specification): string[] => {
 const BROWSER_EXECUTE_KIND: Partial<Record<Specification['type'], string>> = {
   serverFunction: 'server',
   apiFunction: 'api',
+};
+
+const PUBLIC_EXECUTE_TYPES = new Set<Specification['type']>([
+  'apiFunction',
+  'customFunction',
+  'serverFunction',
+]);
+
+export const componentInternalDependencies = (
+  specs: Specification[],
+  componentPaths: string[],
+  calls: ClientCall[],
+): PolyInternalDependencies | null => {
+  const dependencies: PolyInternalDependencies = {};
+  const seen = new Set<string>();
+  const add = (spec: Specification) => {
+    let type: string = spec.type;
+    const dependency: PolyInternalDependency = {
+      path: spec.contextName,
+      id: spec.id,
+    };
+    if (
+      spec.visibilityMetadata?.visibility === 'PUBLIC' &&
+      PUBLIC_EXECUTE_TYPES.has(spec.type)
+    ) {
+      type = `public${type.substring(0, 1).toUpperCase()}${type.substring(1)}`;
+      dependency.tenantName = spec.visibilityMetadata.foreignTenantName;
+      dependency.environmentName = spec.visibilityMetadata.foreignEnvironmentName;
+    }
+    const key = `${type}:${spec.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const bucket = dependencies[type] || [];
+    bucket.push(dependency);
+    dependencies[type] = bucket;
+  };
+
+  for (const polyPath of componentPaths) {
+    const spec = componentSpecByPath(specs, polyPath);
+    if (spec) add(spec);
+  }
+  for (const call of calls) add(call.spec);
+  return Object.keys(dependencies).length ? dependencies : null;
 };
 
 const browserExecuteUrl = (spec: Specification): string | null => {
@@ -442,6 +490,7 @@ const rewriteComponents = (
       relativePath,
       url,
       argNames: argumentNames(spec),
+      spec,
     });
   };
 
@@ -770,7 +819,11 @@ const injectBrowserPolyClient = (
 export const resolvePolyComponentImports = async (
   source: string,
   fileName: string,
-): Promise<{ source: string; imports: string[] }> => {
+): Promise<{
+  source: string;
+  imports: string[];
+  internalDependencies: PolyInternalDependencies | null;
+}> => {
   const sourceFile = ts.createSourceFile(
     fileName,
     source,
@@ -779,7 +832,7 @@ export const resolvePolyComponentImports = async (
     scriptKindForFile(fileName),
   );
   const bindings = collectBindings(sourceFile);
-  if (!bindings.size) return { source, imports: [] };
+  if (!bindings.size) return { source, imports: [], internalDependencies: null };
 
   const paths = collectResourcePaths(sourceFile, bindings);
   const specs = paths.length ? await loadSpecs(paths) : [];
@@ -789,8 +842,13 @@ export const resolvePolyComponentImports = async (
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   const unresolved = printer.printFile(rewritten.sourceFile);
   await getDependencies(unresolved, fileName, getTSBaseUrl(), false);
+  const internalDependencies = componentInternalDependencies(
+    specs,
+    rewritten.imports,
+    rewritten.clientCalls,
+  );
   if (!rewritten.clientCalls.length) {
-    return { source: unresolved, imports: rewritten.imports };
+    return { source: unresolved, imports: rewritten.imports, internalDependencies };
   }
   return {
     source: injectBrowserPolyClient(
@@ -799,5 +857,6 @@ export const resolvePolyComponentImports = async (
       rewritten.clientCalls,
     ),
     imports: rewritten.imports,
+    internalDependencies,
   };
 };

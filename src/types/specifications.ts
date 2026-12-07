@@ -1,4 +1,4 @@
-import { CreateApiFunctionDto } from './functions';
+import { CreateApiFunctionDto, PolyInternalDependencies } from './functions';
 import { CreateSchemaDto } from './schemas';
 import { LifecycleState, Visibility, QueueDurability } from './shared';
 import { CreateWebhookHandleDto } from './webhooks';
@@ -195,6 +195,7 @@ export interface LockSpecification extends ISpecification {
 
 export interface ComponentFunctionSpecification extends ISpecification {
   type: 'componentFunction';
+  internalDependencies?: PolyInternalDependencies | null;
 }
 
 export interface AiFunctionSpecification extends ISpecification {

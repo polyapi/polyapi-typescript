@@ -268,7 +268,7 @@ export const createOrUpdateComponentFunction = async (
     context: data.context,
     sourceCode: data.sourceCode,
     code: data.code,
-    imports: data.imports,
+    internalDependencies: data.internalDependencies,
   };
   if (data.visibility) {
     body.visibility = data.visibility;
@@ -297,7 +297,7 @@ export const updateComponentFunction = async (
     context: data.context,
     sourceCode: data.sourceCode,
     code: data.code,
-    imports: data.imports,
+    internalDependencies: data.internalDependencies,
   };
   if (data.visibility) {
     body.visibility = data.visibility;

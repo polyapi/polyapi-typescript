@@ -340,9 +340,9 @@ void yargs
           : !file
           ? 'Missing function file path.'
           : typeCount === 0
-          ? 'You must specify `--server`, `--client`, or `--type component`.'
+          ? 'You must specify `--server`, `--client`, or `--component`.'
           : typeCount > 1
-          ? 'Specify exactly one of `--server`, `--client`, or `--type component`.'
+          ? 'Specify exactly one of `--server`, `--client`, or `--component`.'
           : generateContexts && !isServer
           ? 'Option `generateContexts` is only for server functions (--server).'
           : logs && !isServer

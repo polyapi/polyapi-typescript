@@ -205,13 +205,16 @@ export const addCanopyV2Application = async (
   }
   const existing = matches[0];
   const creating = !existing;
-  const needsStoredConfig =
-    !creating &&
-    ((Boolean(input.roots) && input.publicAccess === undefined) ||
-      (!input.roots && input.publicAccess !== undefined));
-  const existingConfig = needsStoredConfig
-    ? (await getApplication(existing.id)).config
-    : undefined;
+  // PATCH replaces the whole config, and the list response omits it.
+  // An update that changes only roots or only publicAccess has to load the other side.
+  const updatingRootsOnly =
+    !creating && Boolean(input.roots) && input.publicAccess === undefined;
+  const updatingAccessOnly =
+    !creating && !input.roots && input.publicAccess !== undefined;
+  const existingConfig =
+    updatingRootsOnly || updatingAccessOnly
+      ? (await getApplication(existing.id)).config
+      : undefined;
   const config = resolveCanopyV2WriteConfig({
     creating,
     roots: input.roots,

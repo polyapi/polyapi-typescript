@@ -616,6 +616,7 @@ export const compileComponentFile = async (
     sourceCode,
     code,
     imports: uniquePreserve(resolvedPoly.imports),
+    internalDependencies: resolvedPoly.internalDependencies,
     npmSpecifiers: uniquePreserve([...npmSpecifiers]),
   };
 };
