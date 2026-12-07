@@ -10,23 +10,29 @@ on:
       - eu1
       - na2
 
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   develop:
     name: Promote develop NPM package
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.ref == 'develop' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.merged == true  }}
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     steps:
     - uses: actions/checkout@v3
 
 
     - name: Setup Node
-      uses: actions/setup-node@v2
+      uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
       with:
-        node-version: '18'
+        node-version: '24'
         registry-url: 'https://registry.npmjs.org'
+
+    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag; no upgrade needed.
+    - name: Show npm version
+      run: npm --version
 
 
     - name: Publish package
@@ -34,17 +40,17 @@ jobs:
         VERSION=$(node -p "require('./package.json').version")
         VERSIONREMOTE=$(npm view polyapi --json | jq -r '.["dist-tags"].na1')
         VERSIONREMOTELATEST=$(npm view polyapi --json | jq -r '.["dist-tags"].latest')
-        
+
         if [[ $VERSION == $VERSIONREMOTE ]]; then
-          echo "Repository NPM version it's the same that na1 on registry" 
+          echo "Repository NPM version it's the same that na1 on registry"
         else
-          npm dist-tag add polyapi@$VERSION na1 
+          npm dist-tag add polyapi@$VERSION na1
         fi
-        
+
         if [[ $VERSION == $VERSIONREMOTELATEST ]]; then
           echo "Repository NPM version it's the same that latest on registry"
         else
-          npm dist-tag add polyapi@$VERSION latest       
+          npm dist-tag add polyapi@$VERSION latest
         fi
 
 
@@ -52,18 +58,20 @@ jobs:
     name: Tagging of develop package
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.ref == 'main' && github.event.pull_request.base.ref == 'develop' && github.event.pull_request.merged == true }}
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
 
     steps:
     - uses: actions/checkout@v3
 
     - name: Setup Node
-      uses: actions/setup-node@v2
+      uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
       with:
-        node-version: '18'
+        node-version: '24'
         registry-url: 'https://registry.npmjs.org'
+
+    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag; no upgrade needed.
+    - name: Show npm version
+      run: npm --version
 
 
     - name: Publish package
@@ -81,18 +89,20 @@ jobs:
     name: Tagging of develop package
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.ref == 'main' && github.event.pull_request.base.ref == 'na2' && github.event.pull_request.merged == true }}
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
 
     steps:
     - uses: actions/checkout@v3
 
     - name: Setup Node
-      uses: actions/setup-node@v2
+      uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
       with:
-        node-version: '18'
+        node-version: '24'
         registry-url: 'https://registry.npmjs.org'
+
+    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag; no upgrade needed.
+    - name: Show npm version
+      run: npm --version
 
 
     - name: Publish package
@@ -110,18 +120,20 @@ jobs:
     name: Tagging of develop package
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.ref == 'main' && github.event.pull_request.base.ref == 'eu1' && github.event.pull_request.merged == true }}
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
 
     steps:
     - uses: actions/checkout@v3
 
     - name: Setup Node
-      uses: actions/setup-node@v2
+      uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
       with:
-        node-version: '18'
+        node-version: '24'
         registry-url: 'https://registry.npmjs.org'
+
+    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag; no upgrade needed.
+    - name: Show npm version
+      run: npm --version
 
 
     - name: Publish package
@@ -138,25 +150,27 @@ jobs:
 
 
   other-branch:
-    name: NPM build and push.
+    name: Promote NPM package from non-develop branch
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.head.ref != 'develop' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.merged == true }}
 
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      
     steps:
     - uses: actions/checkout@v3
 
 
     - name: Setup Node
-      uses: actions/setup-node@v2
+      uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
       with:
-        node-version: '18'
+        node-version: '24'
         registry-url: 'https://registry.npmjs.org'
 
-    - name: Publish package
+    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag; no upgrade needed.
+    - name: Show npm version
+      run: npm --version
+
+    # This workflow only moves dist-tags. Publishing is done by deploy-npm-package.yaml
+    # (the old monorepo publish path here - yarn/prisma/packages/client - no longer exists).
+    - name: Promote package
       run: |
         VERSION=$(node -p "require('./package.json').version")
         echo $VERSION
@@ -164,25 +178,20 @@ jobs:
         echo $REMOTEVERSION
         VERSIONREMOTELATEST=$(npm view polyapi --json | jq -r '.["dist-tags"].latest')
         echo $VERSIONREMOTELATEST
-        VERSIONREMOTEDEVELOP=$(npm view polyapi --json | jq -r '.["dist-tags"].develop')
-        echo $VERSIONREMOTEDEVELOP
+
+        if ! npm view "polyapi@$VERSION" version >/dev/null 2>&1; then
+          echo "::error::polyapi@$VERSION is not published on npm. Publish it through develop (deploy-npm-package.yaml) first, then promote."
+          exit 1
+        fi
 
         if [[ "$VERSION" == "$REMOTEVERSION" ]]; then
           echo "Local NPM version is the same as remote"
         else
-          if [[ "$VERSION" != "$VERSIONREMOTEDEVELOP" ]]; then
-            yarn install
-            npx prisma@4.11.0 generate --generator js
-            cd packages/client 
-            npm install --include=dev
-            npm publish --tag na1
-          else
-            npm dist-tag add polyapi@$VERSION na1
-          fi
+          npm dist-tag add polyapi@$VERSION na1
         fi
 
         if [[ "$VERSION" == "$VERSIONREMOTELATEST" ]]; then
           echo "Local NPM version is the same as remote"
         else
-          npm dist-tag add polyapi@$VERSION latest 
-        fi 
+          npm dist-tag add polyapi@$VERSION latest
+        fi

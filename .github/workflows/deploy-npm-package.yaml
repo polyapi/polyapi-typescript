@@ -11,12 +11,9 @@ jobs:
     environment: dev
     permissions:
       contents: read
-      packages: write
+      id-token: write
 
     if: ${{ github.ref == 'refs/heads/develop' }}
-
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     steps:
     - uses: actions/checkout@v3
@@ -24,9 +21,13 @@ jobs:
     - name: Setup Node
       uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
       with:
-        node-version: '20'
+        node-version: '24'
         registry-url: 'https://registry.npmjs.org'
         cache: 'npm'
+
+    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag.
+    - name: Show npm version
+      run: npm --version
 
     - uses: dorny/paths-filter@v2
       id: changes
@@ -53,7 +54,7 @@ jobs:
 
           if [[ $PUBLISH_EXIT -ne 0 ]]; then
             if grep -Eq "npm error code E404|Not Found - PUT .*registry\.npmjs\.org/polyapi|is not in this registry" "$PUBLISH_LOG"; then
-              echo "::warning::npm publish failed with a registry E404 signature that often indicates an expired NPM publishing token. Directions to rotate the token here: https://github.com/polyapi/poly-alpha/wiki/Rotate-NPM-Publishing-Token"
+              echo "::warning::npm publish failed with a registry E404 signature. With trusted publishing this usually means the OIDC exchange was rejected: check the trusted publisher for the polyapi package on npmjs.com (repository polyapi/polyapi-typescript, workflow deploy-npm-package.yaml, environment dev) and that the job has 'id-token: write'."
             fi
 
             exit $PUBLISH_EXIT
