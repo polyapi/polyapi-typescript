@@ -1,0 +1,30 @@
+name: Setup Node and npm for trusted publishing
+description: >-
+  Sets up Node (default 24) with the npmjs registry and upgrades npm to major 11.
+  npm OIDC trusted publishing needs npm >= 11.5.1 for publish and >= 11.21.0 for dist-tag.
+
+inputs:
+  node-version:
+    description: Node.js version to install
+    required: false
+    default: '24'
+  cache:
+    description: Package manager to cache ('npm'), or empty for no cache
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        registry-url: 'https://registry.npmjs.org'
+        cache: ${{ inputs.cache }}
+
+    # The runner tool cache may hold an older Node 24 (e.g. 24.22.3 ships npm 11.19.1),
+    # so upgrade npm explicitly. Pin major 11: npm 12 has breaking changes.
+    - name: Upgrade npm
+      shell: bash
+      run: npm install -g npm@11 && npm --version

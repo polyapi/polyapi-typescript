@@ -18,17 +18,10 @@ jobs:
     steps:
     - uses: actions/checkout@v3
 
-    - name: Setup Node
-      uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # 4.0.2
+    - name: Setup Node and npm
+      uses: ./.github/actions/setup-node-npm
       with:
-        node-version: '24'
-        registry-url: 'https://registry.npmjs.org'
         cache: 'npm'
-
-    # Runner tool cache may hold an older Node 24 (e.g. 24.22.3 ships npm 11.19.1);
-    # OIDC dist-tag needs npm >= 11.21.0, publish >= 11.5.1. Pin major 11 (npm 12 has breaking changes).
-    - name: Upgrade npm
-      run: npm install -g npm@11 && npm --version
 
     - uses: dorny/paths-filter@v2
       id: changes
