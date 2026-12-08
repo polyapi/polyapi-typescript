@@ -473,7 +473,7 @@ const generateQueueJSFiles = async (
       `  queues: [`,
 
       specifications
-        .map(s => `    ['${s.contextName}', '${s.id}', '${s.streamId}', '${s.queueId}', ${s.ordered}, ${s.compress}, ${s.checksum}, '${s.durability}']`)
+        .map(s => `    ['${s.contextName}', '${s.id}', '${s.streamId}', '${s.queueId}', ${s.ordered}, ${s.compress}, ${s.checksum}, '${s.durability}', ${s.serverFunctionId ? `'${s.serverFunctionId}'` : 'null'}]`)
         .join(`,${EOL}`),
 
       `  ]`,

@@ -1,5 +1,4 @@
 const set = require('lodash/set');
-const { locks } = require('./locks');
 const { loadQnats, isShuttingDown } = require('../qnats');
 
 
@@ -19,11 +18,14 @@ class LockManagerQnats {
   acquire() {
     if (isShuttingDown()) throw new Error(`Cannot acquire lock: Container is shutting down.`);
     const { lockManager } = loadQnats();
-    return lockManager.isLocked(this.streamId, this.lockId, {
+    return lockManager.acquire(this.streamId, this.lockId, {
       holdTimeout: this.holdTimeout,
       renewable: this.renewable,
       capacity: this.capacity,
-      expiresAt: this.expiresAt,
+    }).catch((err) => {
+      // Same failure the gateway maps to 409. A held lock is not success.
+      if (err instanceof Error && err.message.includes('Cannot acquire lock')) return false;
+      throw err;
     });
   }
 
@@ -70,8 +72,14 @@ class LockManagerQnats {
   }
 }
 
-module.exports = (clientId, polyCustom) => locks.reduce(
-  (acc, [path, id, streamId, lockId, holdTimeout, renewable, capacity]) =>
-    set(acc, path, new LockManagerQnats(id, path, streamId, lockId, holdTimeout, renewable, capacity, clientId, polyCustom)),
-  {}
-);
+const build = (clientId, polyCustom) => {
+  const { locks } = require('./locks');
+  return locks.reduce(
+    (acc, [path, id, streamId, lockId, holdTimeout, renewable, capacity]) =>
+      set(acc, path, new LockManagerQnats(id, path, streamId, lockId, holdTimeout, renewable, capacity, clientId, polyCustom)),
+    {},
+  );
+};
+
+module.exports = build;
+module.exports.LockManagerQnats = LockManagerQnats;
