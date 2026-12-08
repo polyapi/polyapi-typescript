@@ -52,6 +52,7 @@ const unloadQnats = () => {
   queueConsumer = null;
   lockManager = null;
   queueProducer = null;
+  if (!natsConnection) return;
   natsConnection.close(true).then(() => {
     natsConnection = null;
   });

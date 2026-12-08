@@ -1,6 +1,6 @@
 {
   "name": "polyapi",
-  "version": "0.29.0",
+  "version": "0.28.8",
   "description": "Poly is a CLI tool to help create and manage your Poly definitions.",
   "license": "MIT",
   "repository": {
@@ -30,27 +30,9 @@
     "postversion": "git push && git push --tags",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js"
   },
-  "devDependencies": {
-    "@polyapi/qnats": "0.1.11",
-    "@types/adm-zip": "0.5.5",
-    "@types/jest": "30.0.0",
-    "@types/lodash": "4.17.9",
-    "@types/node": "18.11.18",
-    "@types/validator": "13.15.10",
-    "@typescript-eslint/eslint-plugin": "8.68.0",
-    "@typescript-eslint/parser": "8.68.0",
-    "copyfiles": "2.4.1",
-    "eslint": "9.27.0",
-    "eslint-config-prettier": "9.1.0",
-    "eslint-plugin-prettier": "4.2.1",
-    "husky": "8.0.3",
-    "jest": "30.5.2",
-    "jest-summary-reporter": "0.0.2",
-    "rimraf": "4.4.1",
-    "ts-jest": "29.4.15"
-  },
   "dependencies": {
     "@inquirer/prompts": "8.6.0",
+    "@polyapi/qnats": "0.1.14",
     "adm-zip": "0.6.1",
     "chalk": "4.1.2",
     "dotenv": "16.0.3",
@@ -67,6 +49,24 @@
     "undici": "6.29.1",
     "validator": "13.15.26",
     "yargs": "17.7.1"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "0.5.5",
+    "@types/jest": "30.0.0",
+    "@types/lodash": "4.17.9",
+    "@types/node": "18.11.18",
+    "@types/validator": "13.15.10",
+    "@typescript-eslint/eslint-plugin": "8.68.0",
+    "@typescript-eslint/parser": "8.68.0",
+    "copyfiles": "2.4.1",
+    "eslint": "9.27.0",
+    "eslint-config-prettier": "9.1.0",
+    "eslint-plugin-prettier": "4.2.1",
+    "husky": "8.0.3",
+    "jest": "30.5.2",
+    "jest-summary-reporter": "0.0.2",
+    "rimraf": "4.4.1",
+    "ts-jest": "29.4.15"
   },
   "overrides": {
     "brace-expansion": "5.0.12",

@@ -1,6 +1,6 @@
 const set = require('lodash/set');
 const { queues } = require('./queues');
-const { loadQnats } = require('../qnats');
+const { loadQnats, isShuttingDown } = require('../qnats');
 
 
 class QueueQnats {
@@ -72,6 +72,18 @@ class QueueQnats {
       this.subscription = subscription;
       return subscription;
     });
+  }
+
+  async next() {
+    if (isShuttingDown()) throw new Error(`Cannot get next event from queue: Container is shutting down.`);
+    const { queueConsumer } = loadQnats();
+    return queueConsumer.next(this.streamId, this.queueId);
+  }
+
+  async drain(handler, concurrency) {
+    if (isShuttingDown()) throw new Error(`Cannot drain queue events: Container is shutting down.`);
+    const { queueConsumer } = loadQnats();
+    return queueConsumer.drainAll(this.streamId, this.queueId, handler, concurrency);
   }
 
   status() {
