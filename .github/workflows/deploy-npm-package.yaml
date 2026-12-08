@@ -25,9 +25,10 @@ jobs:
         registry-url: 'https://registry.npmjs.org'
         cache: 'npm'
 
-    # Node 24 bundles npm 11.21+, enough for OIDC publish and dist-tag.
-    - name: Show npm version
-      run: npm --version
+    # Runner tool cache may hold an older Node 24 (e.g. 24.22.3 ships npm 11.19.1);
+    # OIDC dist-tag needs npm >= 11.21.0, publish >= 11.5.1. Pin major 11 (npm 12 has breaking changes).
+    - name: Upgrade npm
+      run: npm install -g npm@11 && npm --version
 
     - uses: dorny/paths-filter@v2
       id: changes
