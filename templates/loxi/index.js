@@ -1,5 +1,6 @@
 const set = require('lodash/set');
 const { loadQnats, isShuttingDown } = require('../qnats');
+const { locks } = require('./locks');
 
 
 class LockManagerQnats {
@@ -73,7 +74,6 @@ class LockManagerQnats {
 }
 
 const build = (clientId, polyCustom) => {
-  const { locks } = require('./locks');
   return locks.reduce(
     (acc, [path, id, streamId, lockId, holdTimeout, renewable, capacity]) =>
       set(acc, path, new LockManagerQnats(id, path, streamId, lockId, holdTimeout, renewable, capacity, clientId, polyCustom)),

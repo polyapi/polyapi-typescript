@@ -1,5 +1,6 @@
 const set = require('lodash/set');
 const { loadQnats, isShuttingDown } = require('../qnats');
+const { queues } = require('./queues');
 
 const headerValue = (headers, name) => {
   if (!headers) return undefined;
@@ -150,7 +151,6 @@ class QueueQnats {
 }
 
 const build = (clientId, polyCustom) => {
-  const { queues } = require('./queues');
   return queues.reduce(
     (acc, [path, id, streamId, queueId, ordered, compress, checksum, durability, serverFunctionId]) =>
       set(acc, path, new QueueQnats(id, path, streamId, queueId, ordered, compress, checksum, durability, serverFunctionId, clientId, polyCustom)),

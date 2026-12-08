@@ -35,6 +35,11 @@ jest.mock('../templates/http', () => {
   };
 }, { virtual: true });
 
+// Generated next to the templates by `poly generate`. The client requires them
+// at load time, and this suite only constructs the classes directly.
+jest.mock('../templates/loxi/locks', () => ({ locks: [] }), { virtual: true });
+jest.mock('../templates/que/queues', () => ({ queues: [] }), { virtual: true });
+
 const qnatsMock = jest.requireMock('../templates/qnats') as {
   state: {
     lockManager: { acquire: jest.Mock; isLocked: jest.Mock; renew: jest.Mock };
