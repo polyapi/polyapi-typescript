@@ -1,4 +1,4 @@
-### 0.29.0
+### 0.28.9
 
 - Adding canopy-v2 component publish and `poly application add`.
 - Rejecting component names and contexts the API would reject, including names taken from filenames such as `nav-bar.ts`.
