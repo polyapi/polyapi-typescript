@@ -1,6 +1,8 @@
 ### 0.28.9
 
-- Adding canopy-v2 component publish and `poly application add`.
+- Adding a component function type. Publish one with `poly function add <name> <file> --component` or `--type component`.
+- Compiling each component as a single file. Imports of other components through `poly` become `poly:` modules, and server or API calls become a browser execute call. Publish sends `internalDependencies`.
+- Adding `poly application add` for canopy-v2 applications. Pass each route as `--root <path>:<context.name>`. `--public-access` serves those routes without a session.
 - Rejecting component names and contexts the API would reject, including names taken from filenames such as `nav-bar.ts`.
 - Keeping a component's existing visibility when republishing without `--visibility`.
 - Removing the application refresh after component publish, so a key without application permission can still publish components.
