@@ -15,6 +15,18 @@
 - Adding `executionMode` and `continuousInvocation` to `PolyServerFunction` configuration for `poly sync` and `--execution-mode` and `--continuous-invocation` flags for `poly function add --server`.
 - Disabling automatic retries and redirects for generated SDK calls to continuous server functions with invocation enabled to avoid replaying requests.
 
+### 0.28.8
+
+- Fixing bug with acquiring locks.
+- Improved queue publish and retry commands to route via gateway to trigger downstream server functions.
+
+### 0.28.7
+
+- Updating base queue library to pull in fix for delay when getting lock status.
+- Fixing shutdown errors in workers that have loaded the SDK without using queues or locks.
+- Adding `executionMode` and `continuousInvocation` to `PolyServerFunction` configuration for `poly sync` and `--execution-mode` and `--continuous-invocation` flags for `poly function add --server`.
+- Disabling automatic retries and redirects for generated SDK calls to continuous server functions with invocation enabled to avoid replaying requests.
+
 ### 0.28.5
 
 - Fixing bug with queue next() method

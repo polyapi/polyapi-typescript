@@ -8,7 +8,7 @@ import { ws, printResourceSpecs } from './shared';
 const printLockInterface = (_lock: LockSpecification, depth: number): string => {
   const _ws = ws(depth);
   return [
-    `${_ws}acquire(): Promise<Lock>;`,
+    `${_ws}acquire(): Promise<Lock | false>;`,
     `${_ws}isLocked(): Promise<boolean>;`,
     `${_ws}getLockStatus(): Promise<LockStatus>;`,
     `${_ws}renew(sessionId: string): Promise<Lock>;`,
