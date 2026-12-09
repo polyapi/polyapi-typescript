@@ -9,6 +9,10 @@ import { DEFAULT_POLY_PATH } from './constants';
 import { isValidHttpUrl, validateUUID } from './utils';
 import { ensurePermissions, makeRequirement } from './permissions';
 import { checkForClientVersionUpdate } from './version';
+import {
+  componentContextError,
+  componentNameError,
+} from './component/identifiers';
 
 if (process.env.NO_COLOR) {
   // Support NO_COLOR env variable https://no-color.org/
@@ -220,7 +224,7 @@ void yargs
       (yargs) =>
         yargs
           .usage(
-            '$0 function add <name> <file> (--server | --client) [options]',
+            '$0 function add <name> <file> (--server | --client | --type component) [options]',
           )
           .default('context', '')
           .positional('name', {
@@ -228,7 +232,7 @@ void yargs
             type: 'string',
           })
           .positional('file', {
-            describe: 'Path to the function TS file',
+            describe: 'Path to the function TS or TSX file',
             type: 'string',
           })
           .option('context', {
@@ -246,6 +250,15 @@ void yargs
           .option('server', {
             describe: 'Marks the function as a server function',
             type: 'boolean',
+          })
+          .option('component', {
+            describe: 'Marks the function as a UI component',
+            type: 'boolean',
+          })
+          .option('type', {
+            describe: 'Function type: server, client, or component',
+            type: 'string',
+            choices: ['server', 'client', 'component'],
           })
           .option('logs', {
             describe:
@@ -305,6 +318,8 @@ void yargs
         context,
         client,
         server,
+        component,
+        type: functionType,
         logs,
         generateContexts,
         skipGenerate,
@@ -318,18 +333,33 @@ void yargs
       }) => {
         const logsEnabled =
           logs === 'enabled' ? true : logs === 'disabled' ? false : undefined;
-        visibility = visibility ? visibility.toUpperCase() : 'ENVIRONMENT';
+        const typeName =
+          typeof functionType === 'string'
+            ? functionType.toLowerCase()
+            : undefined;
+        const isComponent = !!component || typeName === 'component';
+        const isClient = !!client || typeName === 'client';
+        const isServer = !!server || typeName === 'server';
+        const typeCount = [isClient, isServer, isComponent].filter(
+          Boolean,
+        ).length;
+        const visibilityArg = visibility
+          ? String(visibility).toUpperCase()
+          : undefined;
+        visibility = isComponent
+          ? visibilityArg
+          : visibilityArg || 'ENVIRONMENT';
         const err = !name
           ? 'Missing function name.'
           : !file
           ? 'Missing function file path.'
-          : !client && !server
-          ? 'You must specify `--server` or `--client`.`'
-          : client && server
-          ? 'Specify either `--server` or `--client`. Found both.'
-          : generateContexts && !server
+          : typeCount === 0
+          ? 'You must specify `--server`, `--client`, or `--component`.'
+          : typeCount > 1
+          ? 'Specify exactly one of `--server`, `--client`, or `--component`.'
+          : generateContexts && !isServer
           ? 'Option `generateContexts` is only for server functions (--server).'
-          : logs && !server
+          : logs && !isServer
           ? 'Option `logs` is only for server functions (--server).'
           : logs && logsEnabled === undefined
           ? 'Invalid value for `logs` option.'
@@ -340,9 +370,10 @@ void yargs
           ? 'Options `execution-mode` and `continuous-invocation` are only for server functions (--server).'
           : cachePolyLibrary && !server
           ? 'Option `cache-poly-library` is only for server functions (--server).'
-          : image && !server
+          : image && !isServer
           ? 'Option `image` is only for server functions (--server).'
-          : !['PUBLIC', 'TENANT', 'ENVIRONMENT'].includes(visibility)
+          : visibility &&
+            !['PUBLIC', 'TENANT', 'ENVIRONMENT'].includes(visibility)
           ? 'Option `visibility` must be either PUBLIC, TENANT, or ENVIRONMENT. Case insensitive.'
           : '';
         if (err) {
@@ -363,6 +394,30 @@ void yargs
           process.exit(1);
         }
 
+        if (isComponent) {
+          const identifierError = [
+            componentNameError(name),
+            componentContextError(context || ''),
+          ]
+            .filter(Boolean)
+            .join('\n');
+          if (identifierError) {
+            shell.echo(chalk.redBright('ERROR:'), identifierError);
+            process.exit(1);
+          }
+          const { addOrUpdateComponentFunction } = await import(
+            './commands/function'
+          );
+          await addOrUpdateComponentFunction(
+            DEFAULT_POLY_PATH,
+            context || '',
+            name,
+            file,
+            visibility,
+          );
+          return;
+        }
+
         const { addOrUpdateCustomFunction } = await import(
           './commands/function'
         );
@@ -372,8 +427,8 @@ void yargs
           name,
           description,
           file,
-          client,
-          server,
+          isClient,
+          isServer,
           logsEnabled,
           generateContexts,
           executionApiKey,
@@ -392,6 +447,76 @@ void yargs
         );
       },
     );
+  })
+  .command('application <command>', 'Manages canopy-v2 applications', (yargs) => {
+    yargs
+      .command(
+        'add <name>',
+        'Adds or updates a canopy-v2 application',
+        (yargs) =>
+          yargs
+            .positional('name', {
+              describe:
+                'Display name. Defaults the application subdomain when --subdomain is omitted.',
+              type: 'string',
+            })
+            .option('subdomain', {
+              describe:
+                'Application subdomain (1–32). Origin is {subdomain}-{environment.subdomain}.{region}.polyapi.app. Defaults to <name>. Running add again with the same subdomain updates the application.',
+              type: 'string',
+            })
+            .option('root', {
+              describe:
+                'Route and component as <path>:<context.name>. Repeat for each root; "/" is required. Example: --root /:myapp.App --root /settings:myapp.Settings. On update, any --root replaces the whole roots map.',
+              type: 'array',
+            })
+            .parserConfiguration({ 'boolean-negation': false })
+            .option('public-access', {
+              describe:
+                'Serve these roots without a session. Omit on update to leave the current value. --public-access or --public-access=true sets true. --public-access=false sets false.',
+              type: 'boolean',
+            }),
+        async ({ name, subdomain, root, publicAccess, noPublicAccess }) => {
+          if (noPublicAccess) {
+            shell.echo(
+              chalk.redBright('ERROR:'),
+              'Use `--public-access=false` to turn public access off.',
+            );
+            yargs.showHelp();
+            return;
+          }
+          if (!name) {
+            shell.echo(
+              chalk.redBright('ERROR:'),
+              'Usage: poly application add <name> --root /:context.Name',
+            );
+            yargs.showHelp();
+            return;
+          }
+          if (!checkPolyConfig(DEFAULT_POLY_PATH)) {
+            return shell.echo(
+              'Poly is not configured. Please run `poly setup` to configure it.',
+            );
+          }
+          if (
+            !(await ensurePermissions([makeRequirement('manageApplications')]))
+          ) {
+            process.exit(1);
+          }
+          const { addApplicationCommand } = await import(
+            './commands/application'
+          );
+          const roots = (Array.isArray(root) ? root : root ? [root] : []).map(
+            (value) => `${value}`,
+          );
+          await addApplicationCommand(DEFAULT_POLY_PATH, {
+            name,
+            subdomain: subdomain || undefined,
+            roots: roots.length ? roots : undefined,
+            publicAccess,
+          });
+        },
+      );
   })
   .command('tenant <command>', 'Manages tenants', (yargs) => {
     yargs.command(

@@ -235,3 +235,27 @@ export interface ExecuteCustomFunctionDescriptionGenerationDto {
   arguments?: FunctionArgumentDto[];
   code: string;
 }
+
+export interface PolyInternalDependency {
+  path: string;
+  id?: string;
+  tenantName?: string | null;
+  environmentName?: string | null;
+}
+
+export type PolyInternalDependencies = Record<string, PolyInternalDependency[]>;
+
+export interface CreateComponentFunctionDto {
+  name: string;
+  context: string;
+  sourceCode: string;
+  code: string;
+  internalDependencies: PolyInternalDependencies | null;
+  visibility?: Visibility;
+}
+
+export interface ComponentFunctionDetailsDto extends FunctionDetailsDto {
+  sourceCode?: string;
+  internalDependencies?: PolyInternalDependencies | null;
+  externalDependencies?: Record<string, string>;
+}

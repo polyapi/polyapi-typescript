@@ -1,4 +1,4 @@
-import { CreateApiFunctionDto } from './functions';
+import { CreateApiFunctionDto, PolyInternalDependencies } from './functions';
 import { CreateSchemaDto } from './schemas';
 import { LifecycleState, Visibility, QueueDurability } from './shared';
 import { CreateWebhookHandleDto } from './webhooks';
@@ -18,7 +18,8 @@ export type SpecificationType =
   | 'schema'
   | 'queue'
   | 'lock'
-  | 'aiFunction';
+  | 'aiFunction'
+  | 'componentFunction';
 
 export interface ISpecification {
   id: string;
@@ -194,6 +195,11 @@ export interface LockSpecification extends ISpecification {
   lockId: string;
 }
 
+export interface ComponentFunctionSpecification extends ISpecification {
+  type: 'componentFunction';
+  internalDependencies?: PolyInternalDependencies | null;
+}
+
 export interface AiFunctionSpecification extends ISpecification {
   type: 'aiFunction';
   function: FunctionSpecification;
@@ -217,7 +223,8 @@ export type Specification =
   | TableSpecification
   | QueueSpecification
   | LockSpecification
-  | AiFunctionSpecification;
+  | AiFunctionSpecification
+  | ComponentFunctionSpecification;
 
 interface CreateWebhookHandleDtoForSpecificationInput
   extends CreateWebhookHandleDto {
