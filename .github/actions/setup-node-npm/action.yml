@@ -1,0 +1,39 @@
+name: Setup Node and npm for trusted publishing
+description: >-
+  Sets up Node (default 24) with the npmjs registry and installs a pinned npm version.
+  npm OIDC trusted publishing needs npm >= 11.5.1 for publish and >= 11.21.0 for dist-tag.
+
+inputs:
+  node-version:
+    description: Node.js version to install
+    required: false
+    default: '24'
+  cache:
+    description: Package manager to cache ('npm'), or empty for no cache
+    required: false
+    default: ''
+  npm-version:
+    description: Exact npm CLI version to install (>= 11.21.0 required for OIDC dist-tag)
+    required: false
+    default: '11.21.3'
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        registry-url: 'https://registry.npmjs.org'
+        cache: ${{ inputs.cache }}
+
+    # The runner tool cache may hold an older Node 24 (e.g. 24.22.3 ships npm 11.19.1),
+    # so install npm explicitly. Pinned to an exact version: this runs in jobs that can
+    # publish (id-token: write), so npm only changes when we bump it here deliberately.
+    - name: Install pinned npm
+      shell: bash
+      env:
+        NPM_VERSION: ${{ inputs.npm-version }}
+      run: |
+        npm install -g "npm@${NPM_VERSION}"
+        npm --version
