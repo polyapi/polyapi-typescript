@@ -23,7 +23,7 @@ import {
 } from '../src/component/instanceVendor';
 import {
   componentIdFromSpecs,
-  unsupportedPackageError,
+  publishComponents,
 } from '../src/component/publish';
 
 const writePackage = (
@@ -375,7 +375,7 @@ export const App = () => <div>hello</div>;
     expect(extraPackages(root.npmSpecifiers)).toEqual([]);
   });
 
-  test('reports a third-party package from the compiled specifiers', async () => {
+  test('rewrites third-party package imports to poly:third-party while keeping react on poly:vendor', async () => {
     writeComponents({
       'src/App.tsx': `import React from 'react';
 import _ from 'lodash';
@@ -386,15 +386,57 @@ export const App = () => <div>{_.toUpper('hello')}</div>;
     const compiled = await compileFile('src/App.tsx');
     const extra = extraPackages(compiled.npmSpecifiers);
 
-    expect(compiled.code).not.toContain('poly:app-vendor');
-
     expect(extra).toEqual(['lodash']);
-    expect(unsupportedPackageError(extra)).toBe(
-      'Unsupported package lodash. Only poly vendor libraries can be imported.',
-    );
+    expect(compiled.code).toContain('poly:vendor');
+    expect(compiled.code).toContain('poly:third-party');
+    expect(compiled.code).toContain('lodash as __poly_lodash');
+    expect(compiled.code).not.toContain('poly:app-vendor');
+    expect(compiled.code).not.toMatch(npmImportPattern('lodash'));
+    expect(compiled.code).not.toMatch(npmImportPattern('react'));
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual([]);
   });
 
-  test('reports unused npm imports that esbuild would tree-shake', async () => {
+  test('publishes a component with third-party imports without failing on extraVendorSpecifiers', async () => {
+    writeComponents({
+      'src/App.tsx': `import React from 'react';
+import _ from 'lodash';
+export const App = () => <div>{_.toUpper('hello')}</div>;
+`,
+    });
+    jest.spyOn(api, 'getPolyVendor').mockResolvedValue({
+      hash: 'vendor-hash',
+      url: '/functions/vendor',
+      packages: {
+        react: '18.3.1',
+        'react-dom': '18.3.1',
+        'react/jsx-runtime': '18.3.1',
+      },
+    });
+    const save = jest
+      .spyOn(api, 'createOrUpdateComponentFunction')
+      .mockResolvedValue({
+        id: 'comp-1',
+        name: 'App',
+        context: 'myapp',
+      } as any);
+
+    const published = await publishComponents({
+      context: 'myapp',
+      name: 'App',
+      file: 'src/App.tsx',
+      projectRoot: tmp,
+      npmResolveDir,
+    });
+
+    expect(published.components).toHaveLength(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    const body = save.mock.calls[0][0];
+    expect(body.code).toContain('poly:vendor');
+    expect(body.code).toContain('poly:third-party');
+    expect(body.code).not.toMatch(npmImportPattern('lodash'));
+  });
+
+  test('tracks unused npm imports that esbuild tree-shakes without leaving bare imports', async () => {
     writeComponents({
       'src/Button.tsx': `import React from 'react';
 import _ from 'lodash';
@@ -410,9 +452,9 @@ export const Button = ({ label }: { label: string }) => {
     const extra = extraPackages(compiled.npmSpecifiers);
 
     expect(extra).toEqual(['lodash', 'chalk']);
-    expect(unsupportedPackageError(extra)).toBe(
-      'Unsupported packages chalk, lodash. Only poly vendor libraries can be imported.',
-    );
+    expect(compiled.code).toContain('poly:vendor');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual([]);
   });
 
   test('undeclared identifier fails typecheck', async () => {

@@ -3,7 +3,9 @@ import {
   createApplication,
   getApplication,
   listApplications,
+  mintThirdPartyBundleUploadUrl,
   updateApplication,
+  uploadThirdPartyBundle,
 } from '../api';
 import {
   ApplicationDto,
@@ -14,6 +16,7 @@ import {
   CreateCanopyV2ApplicationDto,
   JOINED_SUBDOMAIN_PATTERN,
 } from '../types';
+import { buildThirdPartyBundle } from './thirdPartyBundle';
 
 export const assertApplicationSubdomain = (subdomain: string) => {
   if (!APPLICATION_SUBDOMAIN_PATTERN.test(subdomain)) {
@@ -108,18 +111,27 @@ export const resolveCanopyV2WriteConfig = (input: {
   creating: boolean;
   roots?: Record<string, CanopyV2RootConfig>;
   publicAccess?: boolean;
+  thirdPartyBundleHash?: string | null;
   existingConfig?: ApplicationDto['config'];
 }): CanopyV2ApplicationConfig | undefined => {
   if (input.creating) {
     if (!input.roots?.['/']) {
       throw new Error(`A root at "/" is required. Example: ${ROOT_EXAMPLE}`);
     }
-    return {
+    const config: CanopyV2ApplicationConfig = {
       roots: input.roots,
       publicAccess: input.publicAccess ?? false,
     };
+    if (input.thirdPartyBundleHash !== undefined) {
+      config.thirdPartyBundleHash = input.thirdPartyBundleHash;
+    }
+    return config;
   }
-  if (!input.roots && input.publicAccess === undefined) {
+  if (
+    !input.roots &&
+    input.publicAccess === undefined &&
+    input.thirdPartyBundleHash === undefined
+  ) {
     return undefined;
   }
   const roots = input.roots ?? rootsFromApplicationConfig(input.existingConfig);
@@ -132,7 +144,11 @@ export const resolveCanopyV2WriteConfig = (input: {
     input.publicAccess !== undefined
       ? input.publicAccess
       : input.existingConfig?.publicAccess ?? false;
-  return { roots, publicAccess };
+  const config: CanopyV2ApplicationConfig = { roots, publicAccess };
+  if (input.thirdPartyBundleHash !== undefined) {
+    config.thirdPartyBundleHash = input.thirdPartyBundleHash;
+  }
+  return config;
 };
 
 export const buildCanopyV2ApplicationBody = (input: {
@@ -157,6 +173,9 @@ export const buildCanopyV2ApplicationBody = (input: {
       roots: input.config.roots,
       publicAccess: input.config.publicAccess,
     };
+    if (input.config.thirdPartyBundleHash !== undefined) {
+      body.config.thirdPartyBundleHash = input.config.thirdPartyBundleHash;
+    }
   }
   return body;
 };
@@ -166,6 +185,7 @@ export type CanopyV2ApplicationInput = {
   subdomain?: string;
   roots?: Record<string, CanopyV2RootConfig>;
   publicAccess?: boolean;
+  projectRoot?: string;
 };
 
 export type CanopyV2WriteResult = {
@@ -173,6 +193,7 @@ export type CanopyV2WriteResult = {
   subdomain: string;
   environmentSubdomain: string;
   updating: boolean;
+  thirdPartyBundleHash?: string;
 };
 
 const findApplicationBySubdomain = (
@@ -187,6 +208,30 @@ const findApplicationBySubdomain = (
   );
 };
 
+const syncThirdPartyBundle = async (
+  applicationId: string,
+  projectRoot: string,
+): Promise<string | undefined> => {
+  const bundle = await buildThirdPartyBundle(projectRoot);
+  if (!bundle) return undefined;
+
+  const mint = await mintThirdPartyBundleUploadUrl(applicationId, bundle.hash);
+  if (mint.status === 'upload_required') {
+    if (!mint.uploadUrl) {
+      throw new Error(
+        'Third-party bundle upload URL was not returned by the server.',
+      );
+    }
+    await uploadThirdPartyBundle(
+      mint.uploadUrl,
+      bundle.bytes,
+      mint.headers,
+      mint.method,
+    );
+  }
+  return bundle.hash;
+};
+
 export const addCanopyV2Application = async (
   input: CanopyV2ApplicationInput,
   report?: (updating: boolean) => void,
@@ -194,6 +239,7 @@ export const addCanopyV2Application = async (
   const subdomain = (input.subdomain ?? input.name).trim();
   assertApplicationSubdomain(subdomain);
   const environmentSubdomain = await getCurrentEnvironmentSubdomain();
+  const projectRoot = input.projectRoot ?? process.cwd();
   const matches = findApplicationBySubdomain(
     await listApplications(),
     subdomain,
@@ -205,20 +251,68 @@ export const addCanopyV2Application = async (
   }
   const existing = matches[0];
   const creating = !existing;
+
+  if (creating) {
+    const initialConfig = resolveCanopyV2WriteConfig({
+      creating: true,
+      roots: input.roots,
+      publicAccess: input.publicAccess,
+    });
+    const initialBody = buildCanopyV2ApplicationBody({
+      name: input.name,
+      subdomain,
+      environmentSubdomain,
+      config: initialConfig,
+    });
+    report?.(false);
+    let application = await createApplication(initialBody);
+    const thirdPartyBundleHash = await syncThirdPartyBundle(
+      application.id,
+      projectRoot,
+    );
+    if (thirdPartyBundleHash) {
+      const updatedConfig = resolveCanopyV2WriteConfig({
+        creating: true,
+        roots: input.roots,
+        publicAccess: input.publicAccess,
+        thirdPartyBundleHash,
+      });
+      const updatedBody = buildCanopyV2ApplicationBody({
+        name: input.name,
+        subdomain,
+        environmentSubdomain,
+        config: updatedConfig,
+      });
+      application = await updateApplication(application.id, updatedBody);
+    }
+    return {
+      application,
+      subdomain,
+      environmentSubdomain,
+      updating: false,
+      ...(thirdPartyBundleHash ? { thirdPartyBundleHash } : {}),
+    };
+  }
+
+  const thirdPartyBundleHash = await syncThirdPartyBundle(
+    existing.id,
+    projectRoot,
+  );
   // PATCH replaces the whole config, and the list response omits it.
-  // An update that changes only roots or only publicAccess has to load the other side.
-  const updatingRootsOnly =
-    !creating && Boolean(input.roots) && input.publicAccess === undefined;
-  const updatingAccessOnly =
-    !creating && !input.roots && input.publicAccess !== undefined;
-  const existingConfig =
-    updatingRootsOnly || updatingAccessOnly
-      ? (await getApplication(existing.id)).config
-      : undefined;
+  // An update that changes only a subset of config fields has to load the rest.
+  const needsExistingConfig =
+    (Boolean(input.roots) && input.publicAccess === undefined) ||
+    (!input.roots && input.publicAccess !== undefined) ||
+    (thirdPartyBundleHash !== undefined &&
+      (!input.roots || input.publicAccess === undefined));
+  const existingConfig = needsExistingConfig
+    ? (await getApplication(existing.id)).config
+    : undefined;
   const config = resolveCanopyV2WriteConfig({
-    creating,
+    creating: false,
     roots: input.roots,
     publicAccess: input.publicAccess,
+    thirdPartyBundleHash,
     existingConfig,
   });
   const body = buildCanopyV2ApplicationBody({
@@ -227,14 +321,13 @@ export const addCanopyV2Application = async (
     environmentSubdomain,
     config,
   });
-  report?.(!creating);
-  const application = existing
-    ? await updateApplication(existing.id, body)
-    : await createApplication(body);
+  report?.(true);
+  const application = await updateApplication(existing.id, body);
   return {
     application,
     subdomain,
     environmentSubdomain,
-    updating: !creating,
+    updating: true,
+    ...(thirdPartyBundleHash ? { thirdPartyBundleHash } : {}),
   };
 };

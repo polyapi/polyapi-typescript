@@ -11,6 +11,7 @@ import {
   isPolyApiSpecifier,
   isReactFamilySpecifier,
   POLY_INSTANCE_VENDOR,
+  POLY_THIRD_PARTY,
 } from './types';
 
 const nodeRequire = createRequire(__filename);
@@ -176,14 +177,29 @@ const collectImportBindings = (
   return bindings;
 };
 
-const rewriteDynamicNpmImports = (code: string): string =>
+const isThirdPartyNpmSpecifier = (specifier: string) =>
+  isBareNpmSpecifier(specifier) &&
+  !isReactFamilySpecifier(specifier) &&
+  !isPolyApiSpecifier(specifier);
+
+const rewriteDynamicNpmImports = (
+  code: string,
+  includeThirdParty: boolean,
+): string =>
   code.replace(
     /import\s*\(\s*(['"])([^'"]+)\1\s*\)/g,
     (match, quote: string, spec: string) => {
-      if (!isReactFamilySpecifier(spec)) return match;
-      return `import(${quote}${POLY_INSTANCE_VENDOR}${quote}).then(m => m.${vendorExportName(
-        spec,
-      )})`;
+      if (isReactFamilySpecifier(spec)) {
+        return `import(${quote}${POLY_INSTANCE_VENDOR}${quote}).then(m => m.${vendorExportName(
+          spec,
+        )})`;
+      }
+      if (includeThirdParty && isThirdPartyNpmSpecifier(spec)) {
+        return `import(${quote}${POLY_THIRD_PARTY}${quote}).then(m => m.${vendorExportName(
+          spec,
+        )})`;
+      }
+      return match;
     },
   );
 
@@ -195,7 +211,11 @@ const vendorImportLine = (modulePath: string, specifiers: string[]) =>
     )
     .join(', ')} } from ${JSON.stringify(modulePath)};`;
 
-export const rewriteNpmImportsToVendor = (code: string): string => {
+export const rewriteNpmImportsToVendor = (
+  code: string,
+  options?: { includeThirdParty?: boolean },
+): string => {
+  const includeThirdParty = options?.includeThirdParty ?? true;
   const sourceFile = ts.createSourceFile(
     'component.js',
     code,
@@ -205,7 +225,8 @@ export const rewriteNpmImportsToVendor = (code: string): string => {
   );
 
   const npmBindings: NpmBinding[] = [];
-  const npmSpecifiers = new Set<string>();
+  const vendorSpecifiers = new Set<string>();
+  const thirdPartySpecifiers = new Set<string>();
   const importish: string[] = [];
   const others: string[] = [];
   const extraAfter: string[] = [];
@@ -221,7 +242,12 @@ export const rewriteNpmImportsToVendor = (code: string): string => {
     ) {
       const spec = stmt.moduleSpecifier.text;
       if (isReactFamilySpecifier(spec)) {
-        npmSpecifiers.add(spec);
+        vendorSpecifiers.add(spec);
+        npmBindings.push(...collectImportBindings(stmt, spec));
+        continue;
+      }
+      if (includeThirdParty && isThirdPartyNpmSpecifier(spec)) {
+        thirdPartySpecifiers.add(spec);
         npmBindings.push(...collectImportBindings(stmt, spec));
         continue;
       }
@@ -236,12 +262,23 @@ export const rewriteNpmImportsToVendor = (code: string): string => {
     ) {
       const spec = stmt.moduleSpecifier.text;
       if (isReactFamilySpecifier(spec)) {
-        npmSpecifiers.add(spec);
+        vendorSpecifiers.add(spec);
         extraAfter.push(
           ...convertNpmReexport(
             stmt,
             vendorExportName(spec),
             POLY_INSTANCE_VENDOR,
+          ),
+        );
+        continue;
+      }
+      if (includeThirdParty && isThirdPartyNpmSpecifier(spec)) {
+        thirdPartySpecifiers.add(spec);
+        extraAfter.push(
+          ...convertNpmReexport(
+            stmt,
+            vendorExportName(spec),
+            POLY_THIRD_PARTY,
           ),
         );
         continue;
@@ -253,14 +290,21 @@ export const rewriteNpmImportsToVendor = (code: string): string => {
     others.push(stmt.getText(sourceFile));
   }
 
-  if (npmSpecifiers.size === 0) {
-    return rewriteDynamicNpmImports(code);
+  if (vendorSpecifiers.size === 0 && thirdPartySpecifiers.size === 0) {
+    return rewriteDynamicNpmImports(code, includeThirdParty);
   }
 
-  const instanceSpecs = [...npmSpecifiers].sort();
-  const vendorImports = instanceSpecs.length
-    ? [vendorImportLine(POLY_INSTANCE_VENDOR, instanceSpecs)]
-    : [];
+  const vendorImports: string[] = [];
+  if (vendorSpecifiers.size > 0) {
+    vendorImports.push(
+      vendorImportLine(POLY_INSTANCE_VENDOR, [...vendorSpecifiers]),
+    );
+  }
+  if (thirdPartySpecifiers.size > 0) {
+    vendorImports.push(
+      vendorImportLine(POLY_THIRD_PARTY, [...thirdPartySpecifiers]),
+    );
+  }
 
   const consts = npmBindings.flatMap((binding) => {
     if (binding.kind === 'sideEffect' || !binding.local) return [];
@@ -287,6 +331,7 @@ export const rewriteNpmImportsToVendor = (code: string): string => {
 
   return rewriteDynamicNpmImports(
     rewritten.endsWith('\n') ? rewritten : `${rewritten}\n`,
+    includeThirdParty,
   );
 };
 
@@ -603,9 +648,7 @@ export const compileComponentFile = async (
   }
 
   const code = rewriteNpmImportsToVendor(output);
-  const leftover = findBareNpmSpecifiersInCode(code).filter(
-    isReactFamilySpecifier,
-  );
+  const leftover = findBareNpmSpecifiersInCode(code);
   if (leftover.length) {
     throw new Error(
       `Compiled component still contains npm specifiers: ${leftover.join(', ')}`,

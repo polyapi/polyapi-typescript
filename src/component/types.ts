@@ -27,6 +27,7 @@ export const isReactFamilySpecifier = (specifier: string) =>
   isReactFamilyPackage(packageRoot(specifier));
 
 export const POLY_INSTANCE_VENDOR = 'poly:vendor';
+export const POLY_THIRD_PARTY = 'poly:third-party';
 
 export const isRelativeSpecifier = (specifier: string) =>
   specifier.startsWith('./') || specifier.startsWith('../');

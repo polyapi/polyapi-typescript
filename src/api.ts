@@ -26,6 +26,7 @@ import {
   SnippetDetailsDto,
   Specification,
   SpecificationInputDto,
+  ThirdPartyBundleUploadUrlResponseDto,
   TosDto,
   WebhookHandleBasicDto,
   WebhookHandleDescriptionGenerationDto,
@@ -371,6 +372,56 @@ export const updateApplication = async (
       },
     )
   ).data;
+};
+
+export const S3_NOT_CONFIGURED_ERROR = 'S3 is not configured';
+
+export const mintThirdPartyBundleUploadUrl = async (
+  applicationId: string,
+  hash: string,
+): Promise<ThirdPartyBundleUploadUrlResponseDto> => {
+  try {
+    return (
+      await http.post<ThirdPartyBundleUploadUrlResponseDto>(
+        `${getApiBaseURL()}/applications/${encodeURIComponent(
+          applicationId,
+        )}/third-party-bundle/upload-url`,
+        { hash },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            ...getApiHeaders(),
+          },
+        },
+      )
+    ).data;
+  } catch (error) {
+    if (isAxiosError(error) && error.response?.status === 503) {
+      throw new Error(S3_NOT_CONFIGURED_ERROR);
+    }
+    throw error;
+  }
+};
+
+export const uploadThirdPartyBundle = async (
+  uploadUrl: string,
+  bytes: Buffer,
+  headers?: Record<string, string>,
+  method = 'PUT',
+): Promise<void> => {
+  const cleanHeaders: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (key.toLowerCase() === 'authorization') continue;
+    cleanHeaders[key] = value;
+  }
+  await http.request({
+    url: uploadUrl,
+    method: method.toUpperCase(),
+    body: bytes,
+    headers: cleanHeaders,
+    skipGeneratedAuth: true,
+    retry: false,
+  });
 };
 
 export const deleteClientFunction = async (id: string) => {

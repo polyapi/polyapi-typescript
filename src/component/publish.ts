@@ -17,13 +17,10 @@ import {
   Specification,
   Visibility,
 } from '../types';
-import { compileComponentFile, uniquePreserve } from './compile';
-import {
-  extraVendorSpecifiers,
-  reactFamilyMismatchWarnings,
-} from './instanceVendor';
+import { compileComponentFile } from './compile';
+import { reactFamilyMismatchWarnings } from './instanceVendor';
 import { posixRel, resolveExistingPath } from './manifest';
-import { packageRoot, toPolyPath } from './types';
+import { toPolyPath } from './types';
 
 export type PublishComponentOptions = {
   context: string;
@@ -32,12 +29,6 @@ export type PublishComponentOptions = {
   visibility?: Visibility | string;
   projectRoot?: string;
   npmResolveDir?: string;
-};
-
-export const unsupportedPackageError = (specifiers: string[]) => {
-  const packages = uniquePreserve(specifiers.map(packageRoot)).sort();
-  const label = packages.length === 1 ? 'package' : 'packages';
-  return `Unsupported ${label} ${packages.join(', ')}. Only poly vendor libraries can be imported.`;
 };
 
 const VISIBILITIES = new Set<string>(Object.values(Visibility));
@@ -106,12 +97,6 @@ export const publishComponents = async (
     npmResolveDir,
   });
   const commandVisibility = normalizeVisibility(options.visibility);
-  const extraNpm = uniquePreserve(
-    extraVendorSpecifiers(uniquePreserve(compiled.npmSpecifiers)),
-  );
-  if (extraNpm.length) {
-    throw new Error(unsupportedPackageError(extraNpm));
-  }
 
   const polyPath = toPolyPath(options.context, options.name);
   const componentId = await findComponentId(polyPath);
