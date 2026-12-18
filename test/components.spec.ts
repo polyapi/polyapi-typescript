@@ -8,7 +8,6 @@ import {
   compileComponentFile,
   findBareNpmSpecifiersInCode,
   readPackageVersion,
-  rewriteNpmImportsToVendor,
   uniquePreserve,
 } from '../src/component/compile';
 import { Specification } from '../src/types';
@@ -377,7 +376,7 @@ export const App = () => <div>hello</div>;
     expect(findBareNpmSpecifiersInCode(root.code)).toEqual([]);
   });
 
-  test('rewrites third-party package imports to poly:third-party while keeping bare react imports', async () => {
+  test('keeps third-party package imports and react imports as bare ESM specifiers', async () => {
     writeComponents({
       'src/App.tsx': `import React from 'react';
 import _ from 'lodash';
@@ -390,15 +389,14 @@ export const App = () => <div>{_.toUpper('hello')}</div>;
 
     expect(extra).toEqual(['lodash']);
     expect(compiled.code).not.toContain('poly:vendor');
-    expect(compiled.code).toContain('poly:third-party');
-    expect(compiled.code).toContain('lodash as __poly_lodash');
+    expect(compiled.code).not.toContain('poly:third-party');
     expect(compiled.code).not.toContain('poly:app-vendor');
-    expect(compiled.code).not.toMatch(npmImportPattern('lodash'));
+    expect(compiled.code).toMatch(npmImportPattern('lodash'));
     expect(compiled.code).toMatch(npmImportPattern('react/jsx-runtime'));
-    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual([]);
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual(['lodash']);
   });
 
-  test('publishes a component with third-party imports without failing on extraVendorSpecifiers', async () => {
+  test('publishes a component with bare third-party imports without failing on extraVendorSpecifiers', async () => {
     writeComponents({
       'src/App.tsx': `import React from 'react';
 import _ from 'lodash';
@@ -434,8 +432,8 @@ export const App = () => <div>{_.toUpper('hello')}</div>;
     expect(save).toHaveBeenCalledTimes(1);
     const body = save.mock.calls[0][0];
     expect(body.code).not.toContain('poly:vendor');
-    expect(body.code).toContain('poly:third-party');
-    expect(body.code).not.toMatch(npmImportPattern('lodash'));
+    expect(body.code).not.toContain('poly:third-party');
+    expect(body.code).toMatch(npmImportPattern('lodash'));
   });
 
   test('tracks unused npm imports that esbuild tree-shakes without leaving bare imports', async () => {
@@ -493,29 +491,42 @@ export const Button = ({ label }: { label: string }) => {
           `${badSpec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*react-dom/server\\.browser`,
         ),
       );
-      expect(() => rewriteNpmImportsToVendor(source)).toThrow(badSpec);
       expect(label).toBeTruthy();
     }
   });
 
-  test('keeps all supported react and react-dom subpaths as bare imports', () => {
-    const code = [
-      'import React from "react";',
-      'import { jsx } from "react/jsx-runtime";',
-      'import ReactDOM from "react-dom";',
-      'import { createRoot } from "react-dom/client";',
-      'import { renderToString } from "react-dom/server";',
-      'import { renderToReadableStream } from "react-dom/server.browser";',
-      'export const all = [React, jsx, ReactDOM, createRoot, renderToString, renderToReadableStream];',
-    ].join('\n');
+  test('keeps all supported react and react-dom subpaths as bare imports', async () => {
+    writeComponents({
+      'src/react-dom-subpaths.d.ts': [
+        'declare module "react-dom/client" { export const createRoot: unknown; }',
+        'declare module "react-dom/server" { export const renderToString: unknown; }',
+        'declare module "react-dom/server.browser" { export const renderToReadableStream: unknown; }',
+      ].join('\n'),
+      'src/AllReact.tsx': [
+        '/// <reference path="./react-dom-subpaths.d.ts" />',
+        'import React from "react";',
+        'import { jsx } from "react/jsx-runtime";',
+        'import ReactDOM from "react-dom";',
+        'import { createRoot } from "react-dom/client";',
+        'import { renderToString } from "react-dom/server";',
+        'import { renderToReadableStream } from "react-dom/server.browser";',
+        'export const all = [React, jsx, ReactDOM, createRoot, renderToString, renderToReadableStream];',
+      ].join('\n'),
+    });
 
-    const rewritten = rewriteNpmImportsToVendor(code);
-    expect(rewritten).not.toContain('poly:vendor');
-    expect(rewritten).not.toContain('poly:third-party');
-    expect(findBareNpmSpecifiersInCode(rewritten)).toEqual([]);
+    const compiled = await compileFile('src/AllReact.tsx');
+    expect(compiled.code).not.toContain('poly:vendor');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(compiled.code).toMatch(npmImportPattern('react'));
+    expect(compiled.code).toMatch(npmImportPattern('react/jsx-runtime'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom/client'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom/server'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom/server.browser'));
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual([]);
   });
 
-  test('rejects side-effect-only third-party imports', async () => {
+  test('allows side-effect-only third-party imports as bare imports', async () => {
     writeComponents({
       'src/SideEffect.tsx': `import React from 'react';
 import 'lodash';
@@ -523,9 +534,10 @@ export const App = () => <div>hello</div>;
 `,
     });
 
-    await expect(compileFile('src/SideEffect.tsx')).rejects.toThrow(
-      /Side-effect-only import "lodash" is not supported/,
-    );
+    const compiled = await compileFile('src/SideEffect.tsx');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(compiled.code).toMatch(/import\s+["']lodash["']/);
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual(['lodash']);
   });
 
   test('undeclared identifier fails typecheck', async () => {

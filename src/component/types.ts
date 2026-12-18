@@ -47,8 +47,6 @@ export const unsupportedReactSpecifierError = (specifier: string) =>
     ', ',
   )}.`;
 
-export const POLY_THIRD_PARTY = 'poly:third-party';
-
 export const isRelativeSpecifier = (specifier: string) =>
   specifier.startsWith('./') || specifier.startsWith('../');
 

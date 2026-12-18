@@ -118,7 +118,7 @@ export const resolveCanopyV2WriteConfig = (input: {
   creating: boolean;
   roots?: Record<string, CanopyV2RootConfig>;
   publicAccess?: boolean;
-  thirdPartyBundleHash?: string | null;
+  thirdPartyImports?: Record<string, string> | null;
   existingConfig?: ApplicationDto['config'];
 }): CanopyV2ApplicationConfig | undefined => {
   if (input.creating) {
@@ -129,15 +129,15 @@ export const resolveCanopyV2WriteConfig = (input: {
       roots: input.roots,
       publicAccess: input.publicAccess ?? false,
     };
-    if (input.thirdPartyBundleHash !== undefined) {
-      config.thirdPartyBundleHash = input.thirdPartyBundleHash;
+    if (input.thirdPartyImports !== undefined) {
+      config.thirdPartyImports = input.thirdPartyImports;
     }
     return config;
   }
   if (
     !input.roots &&
     input.publicAccess === undefined &&
-    input.thirdPartyBundleHash === undefined
+    input.thirdPartyImports === undefined
   ) {
     return undefined;
   }
@@ -152,8 +152,8 @@ export const resolveCanopyV2WriteConfig = (input: {
       ? input.publicAccess
       : input.existingConfig?.publicAccess ?? false;
   const config: CanopyV2ApplicationConfig = { roots, publicAccess };
-  if (input.thirdPartyBundleHash !== undefined) {
-    config.thirdPartyBundleHash = input.thirdPartyBundleHash;
+  if (input.thirdPartyImports !== undefined) {
+    config.thirdPartyImports = input.thirdPartyImports;
   }
   return config;
 };
@@ -180,8 +180,8 @@ export const buildCanopyV2ApplicationBody = (input: {
       roots: input.config.roots,
       publicAccess: input.config.publicAccess,
     };
-    if (input.config.thirdPartyBundleHash !== undefined) {
-      body.config.thirdPartyBundleHash = input.config.thirdPartyBundleHash;
+    if (input.config.thirdPartyImports !== undefined) {
+      body.config.thirdPartyImports = input.config.thirdPartyImports;
     }
   }
   return body;
@@ -200,7 +200,7 @@ export type CanopyV2WriteResult = {
   subdomain: string;
   environmentSubdomain: string;
   updating: boolean;
-  thirdPartyBundleHash?: string;
+  thirdPartyImports?: Record<string, string>;
 };
 
 const findApplicationBySubdomain = (
@@ -216,9 +216,14 @@ const findApplicationBySubdomain = (
 };
 
 type SyncThirdPartyBundleResult =
-  | { status: 'uploaded'; hash: string }
+  | { status: 'uploaded'; imports: Record<string, string> }
   | { status: 'empty' }
   | { status: 'skipped'; reason: string; packages: string[] };
+
+const isS3NotConfiguredError = (error: unknown): error is Error =>
+  error instanceof Error &&
+  (error.message === S3_NOT_CONFIGURED_ERROR ||
+    error.message.startsWith(`${S3_NOT_CONFIGURED_ERROR} (`));
 
 const syncThirdPartyBundle = async (
   applicationId: string,
@@ -246,12 +251,15 @@ const syncThirdPartyBundle = async (
 
   let mint;
   try {
-    mint = await mintThirdPartyBundleUploadUrl(applicationId, bundle.hash);
+    mint = await mintThirdPartyBundleUploadUrl(
+      applicationId,
+      bundle.files.map((file) => ({ name: file.name, sha256: file.sha256 })),
+    );
   } catch (error) {
-    if (error instanceof Error && error.message === S3_NOT_CONFIGURED_ERROR) {
+    if (isS3NotConfiguredError(error)) {
       return {
         status: 'skipped',
-        reason: S3_NOT_CONFIGURED_ERROR,
+        reason: error.message,
         packages: bundle.packages,
       };
     }
@@ -265,20 +273,32 @@ const syncThirdPartyBundle = async (
     throw error;
   }
 
-  if (mint.status === 'upload_required') {
-    if (!mint.uploadUrl) {
+  const fileByName = new Map(bundle.files.map((file) => [file.name, file]));
+  for (const fileResp of mint.files ?? []) {
+    if (fileResp.status !== 'upload_required') continue;
+    const file = fileByName.get(fileResp.name);
+    if (!file) {
       throw new Error(
-        'Third-party bundle upload URL was not returned by the server.',
+        `Server requested upload for unknown third-party bundle file "${fileResp.name}".`,
+      );
+    }
+    if (!fileResp.uploadUrl) {
+      throw new Error(
+        `Third-party bundle upload URL was not returned by the server for "${fileResp.name}".`,
       );
     }
     await uploadThirdPartyBundle(
-      mint.uploadUrl,
-      bundle.bytes,
-      mint.headers,
-      mint.method,
+      fileResp.uploadUrl,
+      file.bytes,
+      fileResp.headers,
+      fileResp.method,
     );
   }
-  return { status: 'uploaded', hash: bundle.hash };
+
+  return {
+    status: 'uploaded',
+    imports: bundle.imports,
+  };
 };
 
 export const addCanopyV2Application = async (
@@ -327,14 +347,14 @@ export const addCanopyV2Application = async (
         )}. Re-run the publish to update it.`,
       );
     }
-    const thirdPartyBundleHash =
-      bundleSync.status === 'uploaded' ? bundleSync.hash : undefined;
-    if (thirdPartyBundleHash) {
+    const thirdPartyImports =
+      bundleSync.status === 'uploaded' ? bundleSync.imports : undefined;
+    if (thirdPartyImports) {
       const updatedConfig = resolveCanopyV2WriteConfig({
         creating: true,
         roots: input.roots,
         publicAccess: input.publicAccess,
-        thirdPartyBundleHash,
+        thirdPartyImports,
       });
       const updatedBody = buildCanopyV2ApplicationBody({
         name: input.name,
@@ -349,13 +369,13 @@ export const addCanopyV2Application = async (
       subdomain,
       environmentSubdomain,
       updating: false,
-      ...(thirdPartyBundleHash ? { thirdPartyBundleHash } : {}),
+      ...(thirdPartyImports ? { thirdPartyImports } : {}),
     };
   }
 
   // PATCH replaces the whole config, and the list response omits it.
   // Always load the existing application when updating config so stored roots,
-  // publicAccess, and thirdPartyBundleHash are available.
+  // publicAccess, and thirdPartyImports are available.
   const updatingConfig =
     Boolean(input.roots) || input.publicAccess !== undefined;
   const existingConfig = updatingConfig
@@ -367,7 +387,7 @@ export const addCanopyV2Application = async (
     publicAccess: input.publicAccess,
     existingConfig,
   });
-  let thirdPartyBundleHash: string | undefined;
+  let thirdPartyImports: Record<string, string> | undefined;
   if (baseConfig) {
     const bundleSync = await syncThirdPartyBundle(
       existing.id,
@@ -375,7 +395,7 @@ export const addCanopyV2Application = async (
       projectRoot,
     );
     if (bundleSync.status === 'uploaded') {
-      thirdPartyBundleHash = bundleSync.hash;
+      thirdPartyImports = bundleSync.imports;
     } else if (bundleSync.status === 'skipped') {
       if (bundleSync.packages.length > 0) {
         throw new Error(
@@ -384,14 +404,13 @@ export const addCanopyV2Application = async (
           )}. The application was not updated.`,
         );
       }
-      thirdPartyBundleHash =
-        existingConfig?.thirdPartyBundleHash ?? undefined;
+      thirdPartyImports = existingConfig?.thirdPartyImports ?? undefined;
     }
-    // When status === 'empty', omit thirdPartyBundleHash to clear any stale hash.
+    // When status === 'empty', omit thirdPartyImports to clear stale bundle metadata.
   }
   const config =
-    baseConfig && thirdPartyBundleHash !== undefined
-      ? { ...baseConfig, thirdPartyBundleHash }
+    baseConfig && thirdPartyImports !== undefined
+      ? { ...baseConfig, thirdPartyImports }
       : baseConfig;
   const body = buildCanopyV2ApplicationBody({
     name: input.name,
@@ -406,6 +425,6 @@ export const addCanopyV2Application = async (
     subdomain,
     environmentSubdomain,
     updating: true,
-    ...(thirdPartyBundleHash ? { thirdPartyBundleHash } : {}),
+    ...(thirdPartyImports ? { thirdPartyImports } : {}),
   };
 };

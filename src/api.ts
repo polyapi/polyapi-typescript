@@ -26,6 +26,7 @@ import {
   SnippetDetailsDto,
   Specification,
   SpecificationInputDto,
+  ThirdPartyBundleUploadFileInput,
   ThirdPartyBundleUploadUrlResponseDto,
   TosDto,
   WebhookHandleBasicDto,
@@ -390,9 +391,28 @@ export const updateApplication = async (
 
 export const S3_NOT_CONFIGURED_ERROR = 'S3 is not configured';
 
+const getExecutionIdHeader = (
+  headers?: Record<string, unknown>,
+): string | undefined => {
+  if (!headers) return undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (
+      key.toLowerCase() === 'x-poly-execution-id' &&
+      typeof value === 'string' &&
+      value.trim()
+    ) {
+      return value.trim();
+    }
+  }
+  return undefined;
+};
+
+const withExecutionId = (message: string, executionId?: string): string =>
+  executionId ? `${message} (executionId: ${executionId})` : message;
+
 export const mintThirdPartyBundleUploadUrl = async (
   applicationId: string,
-  hash: string,
+  files: ThirdPartyBundleUploadFileInput[],
 ): Promise<ThirdPartyBundleUploadUrlResponseDto> => {
   try {
     return (
@@ -400,7 +420,7 @@ export const mintThirdPartyBundleUploadUrl = async (
         `${getApiBaseURL()}/applications/${encodeURIComponent(
           applicationId,
         )}/third-party-bundle/upload-url`,
-        { hash },
+        { files },
         {
           headers: {
             'Content-Type': 'application/json',
@@ -410,8 +430,29 @@ export const mintThirdPartyBundleUploadUrl = async (
       )
     ).data;
   } catch (error) {
-    if (isAxiosError(error) && error.response?.status === 503) {
-      throw new Error(S3_NOT_CONFIGURED_ERROR);
+    if (isAxiosError(error) && error.response) {
+      const executionId = getExecutionIdHeader(
+        error.response.headers as Record<string, unknown> | undefined,
+      );
+      if (error.response.status === 503) {
+        const serverMessage = (
+          error.response.data as { message?: unknown } | undefined
+        )?.message;
+        const text = Array.isArray(serverMessage)
+          ? serverMessage.join(', ')
+          : typeof serverMessage === 'string'
+          ? serverMessage
+          : '';
+        if (text.toLowerCase().includes(S3_NOT_CONFIGURED_ERROR.toLowerCase())) {
+          throw new Error(withExecutionId(S3_NOT_CONFIGURED_ERROR, executionId));
+        }
+        if (text) {
+          throw new Error(withExecutionId(text, executionId));
+        }
+      }
+      if (executionId) {
+        error.message = withExecutionId(error.message, executionId);
+      }
     }
     throw error;
   }
