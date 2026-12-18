@@ -63,7 +63,7 @@ export interface FunctionDetailsDto extends FunctionBasicDto {
   language: string;
   logsEnabled?: boolean;
   serverSideAsync?: boolean;
-  executionMode?: 'request' | 'continuous';
+  executionMode?: 'request' | 'subprocess' | 'continuous';
   continuousInvocation?: boolean;
   minScale?: number | null;
   maxScale?: number | null;

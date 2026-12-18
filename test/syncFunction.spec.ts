@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import ts from 'typescript';
+import type { PolyServerFunction } from '../index';
 import * as api from '../src/api';
 import * as http from '../src/http';
 import { syncedFunctionUpdate } from '../src/commands/sync';
@@ -16,18 +17,27 @@ const writeFunction = (source: string) => {
 };
 
 describe('syncedFunctionUpdate', () => {
-  test('prepares typed callable continuous config and deploys compiled hooks with its original signature', async () => {
-    const source = `
-      import type { PolyServerFunction } from 'polyapi';
-      const polyConfig: PolyServerFunction = {
-        name: 'producer', context: 'fixtures', visibility: 'ENVIRONMENT',
-        executionMode: 'continuous', continuousInvocation: true,
-      };
-      async function producer(marker: string): Promise<string> { return marker; }
+  test.each<Pick<PolyServerFunction, 'executionMode' | 'continuousInvocation'>>([
+    { executionMode: 'continuous', continuousInvocation: true },
+    { executionMode: 'subprocess' },
+    { executionMode: 'subprocess', continuousInvocation: false },
+    { continuousInvocation: false },
+    {},
+  ])('preserves typed config %j and the compiled signature', async (settings) => {
+    const continuous = settings.executionMode === 'continuous';
+    const hooks = `
       Object.assign(producer, { continuous: {
         start: async (): Promise<void> => {},
         stop: async (): Promise<{ outcome: 'drained' }> => ({ outcome: 'drained' }),
       }});
+    `;
+    const source = `
+      import type { PolyServerFunction } from 'polyapi';
+      const polyConfig: PolyServerFunction = ${JSON.stringify({
+        name: 'producer', context: 'fixtures', visibility: 'ENVIRONMENT', ...settings,
+      })};
+      async function producer(marker: string): Promise<string> { return marker; }
+      ${continuous ? hooks : ''}
       export default producer;
     `;
     const file = writeFunction(source);
@@ -56,13 +66,12 @@ describe('syncedFunctionUpdate', () => {
         deployable.config.visibility, null, null, synced.other,
       );
       expect(post).toHaveBeenCalledTimes(1);
-      const payload = post.mock.calls[0][1] as {
-        code: string; sourceCode: string; executionMode: string;
-        continuousInvocation: boolean; returnType: string;
-        arguments: Array<{ name: string; type: string; required: boolean }>;
-      };
+      const payload = post.mock.calls[0][1] as { code: string };
+      for (const field of ['executionMode', 'continuousInvocation'] as const) {
+        if (!(field in settings)) expect(payload).not.toHaveProperty(field);
+      }
       expect(payload).toMatchObject({
-        executionMode: 'continuous', continuousInvocation: true,
+        ...settings,
         sourceCode: source, returnType: 'Promise<string>',
         arguments: [expect.objectContaining({ name: 'marker', type: 'string', required: true })],
       });
@@ -72,9 +81,13 @@ describe('syncedFunctionUpdate', () => {
         ((marker: string) => Promise<string>) & {
           continuous: { start(): Promise<void>; stop(): Promise<{ outcome: 'drained' }> };
         };
-      await expect(handler.continuous.start()).resolves.toBeUndefined();
+      if (continuous)
+        await expect(handler.continuous.start()).resolves.toBeUndefined();
       await expect(handler('marker')).resolves.toBe('marker');
-      await expect(handler.continuous.stop()).resolves.toEqual({ outcome: 'drained' });
+      if (continuous)
+        await expect(handler.continuous.stop()).resolves.toEqual({
+          outcome: 'drained',
+        });
     } finally {
       specs.mockRestore();
       post.mockRestore();

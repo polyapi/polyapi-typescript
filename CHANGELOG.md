@@ -1,3 +1,7 @@
+### 0.28.10
+
+- Adding `subprocess` execution mode for server functions through `polyConfig` and `poly function add --server --execution-mode subprocess`.
+
 ### 0.28.9
 
 - Adding a component function type. Publish one with `poly function add <name> <file> --component` or `--type component`.

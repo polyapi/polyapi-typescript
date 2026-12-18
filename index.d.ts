@@ -14,7 +14,7 @@ type PolyFunction = PolyDeployable<{ visibility?: Visibility }>;
 
 export type PolyServerFunction = PolyFunction & { 
   alwaysOn?: boolean;
-  executionMode?: 'request' | 'continuous';
+  executionMode?: 'request' | 'subprocess' | 'continuous';
   continuousInvocation?: boolean;
   logsEnabled?: boolean;
   serverSideAsync?: boolean;
