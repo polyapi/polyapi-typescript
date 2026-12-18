@@ -15,6 +15,7 @@ export type CanopyV2RootConfig = {
 export type CanopyV2ApplicationConfig = {
   roots: Record<string, CanopyV2RootConfig>;
   publicAccess: boolean;
+  thirdPartyImports?: Record<string, string> | null;
 };
 
 export type CreateCanopyV2ApplicationDto = {
@@ -33,5 +34,25 @@ export type ApplicationDto = {
   config?: {
     roots?: Record<string, { component?: string; id?: string }>;
     publicAccess?: boolean;
+    thirdPartyImports?: Record<string, string> | null;
   } | null;
+};
+
+export type ThirdPartyBundleUploadFileInput = {
+  name: string;
+  sha256: string;
+};
+
+export type ThirdPartyBundleUploadUrlFileDto = {
+  name: string;
+  status: 'exists' | 'upload_required';
+  key: string;
+  uploadUrl?: string;
+  method?: string;
+  headers?: Record<string, string>;
+  expiresIn?: number;
+};
+
+export type ThirdPartyBundleUploadUrlResponseDto = {
+  files: ThirdPartyBundleUploadUrlFileDto[];
 };

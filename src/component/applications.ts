@@ -1,10 +1,16 @@
+import chalk from 'chalk';
+import shell from 'shelljs';
 import {
   getAuthData,
   createApplication,
   getApplication,
   listApplications,
+  mintThirdPartyBundleUploadUrl,
+  S3_NOT_CONFIGURED_ERROR,
   updateApplication,
+  uploadThirdPartyBundle,
 } from '../api';
+import { isAxiosError } from '../http';
 import {
   ApplicationDto,
   APPLICATION_SUBDOMAIN_PATTERN,
@@ -14,6 +20,10 @@ import {
   CreateCanopyV2ApplicationDto,
   JOINED_SUBDOMAIN_PATTERN,
 } from '../types';
+import {
+  buildThirdPartyBundle,
+  collectThirdPartySpecifiersForRoots,
+} from './thirdPartyBundle';
 
 export const assertApplicationSubdomain = (subdomain: string) => {
   if (!APPLICATION_SUBDOMAIN_PATTERN.test(subdomain)) {
@@ -108,18 +118,27 @@ export const resolveCanopyV2WriteConfig = (input: {
   creating: boolean;
   roots?: Record<string, CanopyV2RootConfig>;
   publicAccess?: boolean;
+  thirdPartyImports?: Record<string, string> | null;
   existingConfig?: ApplicationDto['config'];
 }): CanopyV2ApplicationConfig | undefined => {
   if (input.creating) {
     if (!input.roots?.['/']) {
       throw new Error(`A root at "/" is required. Example: ${ROOT_EXAMPLE}`);
     }
-    return {
+    const config: CanopyV2ApplicationConfig = {
       roots: input.roots,
       publicAccess: input.publicAccess ?? false,
     };
+    if (input.thirdPartyImports !== undefined) {
+      config.thirdPartyImports = input.thirdPartyImports;
+    }
+    return config;
   }
-  if (!input.roots && input.publicAccess === undefined) {
+  if (
+    !input.roots &&
+    input.publicAccess === undefined &&
+    input.thirdPartyImports === undefined
+  ) {
     return undefined;
   }
   const roots = input.roots ?? rootsFromApplicationConfig(input.existingConfig);
@@ -132,7 +151,11 @@ export const resolveCanopyV2WriteConfig = (input: {
     input.publicAccess !== undefined
       ? input.publicAccess
       : input.existingConfig?.publicAccess ?? false;
-  return { roots, publicAccess };
+  const config: CanopyV2ApplicationConfig = { roots, publicAccess };
+  if (input.thirdPartyImports !== undefined) {
+    config.thirdPartyImports = input.thirdPartyImports;
+  }
+  return config;
 };
 
 export const buildCanopyV2ApplicationBody = (input: {
@@ -157,6 +180,9 @@ export const buildCanopyV2ApplicationBody = (input: {
       roots: input.config.roots,
       publicAccess: input.config.publicAccess,
     };
+    if (input.config.thirdPartyImports !== undefined) {
+      body.config.thirdPartyImports = input.config.thirdPartyImports;
+    }
   }
   return body;
 };
@@ -166,6 +192,7 @@ export type CanopyV2ApplicationInput = {
   subdomain?: string;
   roots?: Record<string, CanopyV2RootConfig>;
   publicAccess?: boolean;
+  projectRoot?: string;
 };
 
 export type CanopyV2WriteResult = {
@@ -173,6 +200,7 @@ export type CanopyV2WriteResult = {
   subdomain: string;
   environmentSubdomain: string;
   updating: boolean;
+  thirdPartyImports?: Record<string, string>;
 };
 
 const findApplicationBySubdomain = (
@@ -187,6 +215,92 @@ const findApplicationBySubdomain = (
   );
 };
 
+type SyncThirdPartyBundleResult =
+  | { status: 'uploaded'; imports: Record<string, string> }
+  | { status: 'empty' }
+  | { status: 'skipped'; reason: string; packages: string[] };
+
+const isS3NotConfiguredError = (error: unknown): error is Error =>
+  error instanceof Error &&
+  (error.message === S3_NOT_CONFIGURED_ERROR ||
+    error.message.startsWith(`${S3_NOT_CONFIGURED_ERROR} (`));
+
+const syncThirdPartyBundle = async (
+  applicationId: string,
+  roots: Record<string, CanopyV2RootConfig>,
+  projectRoot: string,
+): Promise<SyncThirdPartyBundleResult> => {
+  let specifiers: string[];
+  try {
+    specifiers = await collectThirdPartySpecifiersForRoots(roots);
+  } catch (error) {
+    if (isAxiosError(error) && error.response?.status === 404) {
+      const reason =
+        'This Poly instance does not support third-party bundles.';
+      shell.echo(
+        chalk.yellow('WARNING:'),
+        `${reason} Skipping third-party bundle upload.`,
+      );
+      return { status: 'skipped', reason, packages: [] };
+    }
+    throw error;
+  }
+
+  const bundle = await buildThirdPartyBundle(specifiers, projectRoot);
+  if (!bundle) return { status: 'empty' };
+
+  let mint;
+  try {
+    mint = await mintThirdPartyBundleUploadUrl(
+      applicationId,
+      bundle.files.map((file) => ({ name: file.name, sha256: file.sha256 })),
+    );
+  } catch (error) {
+    if (isS3NotConfiguredError(error)) {
+      return {
+        status: 'skipped',
+        reason: error.message,
+        packages: bundle.packages,
+      };
+    }
+    if (isAxiosError(error) && error.response?.status === 404) {
+      return {
+        status: 'skipped',
+        reason: 'This Poly instance does not support third-party bundles',
+        packages: bundle.packages,
+      };
+    }
+    throw error;
+  }
+
+  const fileByName = new Map(bundle.files.map((file) => [file.name, file]));
+  for (const fileResp of mint.files ?? []) {
+    if (fileResp.status !== 'upload_required') continue;
+    const file = fileByName.get(fileResp.name);
+    if (!file) {
+      throw new Error(
+        `Server requested upload for unknown third-party bundle file "${fileResp.name}".`,
+      );
+    }
+    if (!fileResp.uploadUrl) {
+      throw new Error(
+        `Third-party bundle upload URL was not returned by the server for "${fileResp.name}".`,
+      );
+    }
+    await uploadThirdPartyBundle(
+      fileResp.uploadUrl,
+      file.bytes,
+      fileResp.headers,
+      fileResp.method,
+    );
+  }
+
+  return {
+    status: 'uploaded',
+    imports: bundle.imports,
+  };
+};
+
 export const addCanopyV2Application = async (
   input: CanopyV2ApplicationInput,
   report?: (updating: boolean) => void,
@@ -194,6 +308,7 @@ export const addCanopyV2Application = async (
   const subdomain = (input.subdomain ?? input.name).trim();
   assertApplicationSubdomain(subdomain);
   const environmentSubdomain = await getCurrentEnvironmentSubdomain();
+  const projectRoot = input.projectRoot ?? process.cwd();
   const matches = findApplicationBySubdomain(
     await listApplications(),
     subdomain,
@@ -205,36 +320,111 @@ export const addCanopyV2Application = async (
   }
   const existing = matches[0];
   const creating = !existing;
+
+  if (creating) {
+    const initialConfig = resolveCanopyV2WriteConfig({
+      creating: true,
+      roots: input.roots,
+      publicAccess: input.publicAccess,
+    })!;
+    const initialBody = buildCanopyV2ApplicationBody({
+      name: input.name,
+      subdomain,
+      environmentSubdomain,
+      config: initialConfig,
+    });
+    report?.(false);
+    let application = await createApplication(initialBody);
+    const bundleSync = await syncThirdPartyBundle(
+      application.id,
+      initialConfig.roots,
+      projectRoot,
+    );
+    if (bundleSync.status === 'skipped' && bundleSync.packages.length > 0) {
+      throw new Error(
+        `Application "${application.name}" (${application.id}) was created without its third-party bundle (${bundleSync.reason}). Packages needed: ${bundleSync.packages.join(
+          ', ',
+        )}. Re-run the publish to update it.`,
+      );
+    }
+    const thirdPartyImports =
+      bundleSync.status === 'uploaded' ? bundleSync.imports : undefined;
+    if (thirdPartyImports) {
+      const updatedConfig = resolveCanopyV2WriteConfig({
+        creating: true,
+        roots: input.roots,
+        publicAccess: input.publicAccess,
+        thirdPartyImports,
+      });
+      const updatedBody = buildCanopyV2ApplicationBody({
+        name: input.name,
+        subdomain,
+        environmentSubdomain,
+        config: updatedConfig,
+      });
+      application = await updateApplication(application.id, updatedBody);
+    }
+    return {
+      application,
+      subdomain,
+      environmentSubdomain,
+      updating: false,
+      ...(thirdPartyImports ? { thirdPartyImports } : {}),
+    };
+  }
+
   // PATCH replaces the whole config, and the list response omits it.
-  // An update that changes only roots or only publicAccess has to load the other side.
-  const updatingRootsOnly =
-    !creating && Boolean(input.roots) && input.publicAccess === undefined;
-  const updatingAccessOnly =
-    !creating && !input.roots && input.publicAccess !== undefined;
-  const existingConfig =
-    updatingRootsOnly || updatingAccessOnly
-      ? (await getApplication(existing.id)).config
-      : undefined;
-  const config = resolveCanopyV2WriteConfig({
-    creating,
+  // Always load the existing application when updating config so stored roots,
+  // publicAccess, and thirdPartyImports are available.
+  const updatingConfig =
+    Boolean(input.roots) || input.publicAccess !== undefined;
+  const existingConfig = updatingConfig
+    ? (await getApplication(existing.id)).config
+    : undefined;
+  const baseConfig = resolveCanopyV2WriteConfig({
+    creating: false,
     roots: input.roots,
     publicAccess: input.publicAccess,
     existingConfig,
   });
+  let thirdPartyImports: Record<string, string> | undefined;
+  if (baseConfig) {
+    const bundleSync = await syncThirdPartyBundle(
+      existing.id,
+      baseConfig.roots,
+      projectRoot,
+    );
+    if (bundleSync.status === 'uploaded') {
+      thirdPartyImports = bundleSync.imports;
+    } else if (bundleSync.status === 'skipped') {
+      if (bundleSync.packages.length > 0) {
+        throw new Error(
+          `Third-party bundle could not be uploaded (${bundleSync.reason}). Packages needed: ${bundleSync.packages.join(
+            ', ',
+          )}. The application was not updated.`,
+        );
+      }
+      thirdPartyImports = existingConfig?.thirdPartyImports ?? undefined;
+    }
+    // When status === 'empty', omit thirdPartyImports to clear stale bundle metadata.
+  }
+  const config =
+    baseConfig && thirdPartyImports !== undefined
+      ? { ...baseConfig, thirdPartyImports }
+      : baseConfig;
   const body = buildCanopyV2ApplicationBody({
     name: input.name,
     subdomain,
     environmentSubdomain,
     config,
   });
-  report?.(!creating);
-  const application = existing
-    ? await updateApplication(existing.id, body)
-    : await createApplication(body);
+  report?.(true);
+  const application = await updateApplication(existing.id, body);
   return {
     application,
     subdomain,
     environmentSubdomain,
-    updating: !creating,
+    updating: true,
+    ...(thirdPartyImports ? { thirdPartyImports } : {}),
   };
 };
