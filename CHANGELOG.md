@@ -1,3 +1,12 @@
+### Unreleased
+
+- Canopy v2 applications can now use npm packages from components. `poly application add` walks the components reachable from the application's `--root` routes, bundles the third-party packages they import into one ESM file, uploads it to S3 by content hash, and sets `thirdPartyBundleHash` on the application. Only packages a reachable component actually imports are bundled, including subpaths such as `lodash/debounce` and packages listed under `devDependencies`.
+- Third-party packages are imported through `poly:third-party` in compiled components. The old "Only poly vendor libraries can be imported" error is removed.
+- React imports in components and third-party packages stay standard bare imports (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `react-dom/server`, `react-dom/server.browser`) instead of being rewritten to `poly:vendor`. Other `react` or `react-dom` subpaths, such as `react/jsx-dev-runtime` or `react-dom/server.node`, fail compilation and name the supported specifiers.
+- Side-effect-only imports of third-party packages, such as `import "lodash"`, fail compilation because they would leave the package out of the bundle.
+- `poly application add` fails instead of silently dropping the bundle when the server cannot accept it. On update, the application is not changed. On create, the application is created without its bundle and the error asks you to re-run the publish. Applications whose components need no third-party packages publish as before.
+- Bundling errors from Node-only modules now include a hint to use a browser-compatible package or a Poly server function.
+
 ### 0.28.9
 
 - Adding a component function type. Publish one with `poly function add <name> <file> --component` or `--type component`.

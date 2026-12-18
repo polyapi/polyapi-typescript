@@ -1,12 +1,16 @@
+import chalk from 'chalk';
+import shell from 'shelljs';
 import {
   getAuthData,
   createApplication,
   getApplication,
   listApplications,
   mintThirdPartyBundleUploadUrl,
+  S3_NOT_CONFIGURED_ERROR,
   updateApplication,
   uploadThirdPartyBundle,
 } from '../api';
+import { isAxiosError } from '../http';
 import {
   ApplicationDto,
   APPLICATION_SUBDOMAIN_PATTERN,
@@ -16,7 +20,10 @@ import {
   CreateCanopyV2ApplicationDto,
   JOINED_SUBDOMAIN_PATTERN,
 } from '../types';
-import { buildThirdPartyBundle } from './thirdPartyBundle';
+import {
+  buildThirdPartyBundle,
+  collectThirdPartySpecifiersForRoots,
+} from './thirdPartyBundle';
 
 export const assertApplicationSubdomain = (subdomain: string) => {
   if (!APPLICATION_SUBDOMAIN_PATTERN.test(subdomain)) {
@@ -208,14 +215,56 @@ const findApplicationBySubdomain = (
   );
 };
 
+type SyncThirdPartyBundleResult =
+  | { status: 'uploaded'; hash: string }
+  | { status: 'empty' }
+  | { status: 'skipped'; reason: string; packages: string[] };
+
 const syncThirdPartyBundle = async (
   applicationId: string,
+  roots: Record<string, CanopyV2RootConfig>,
   projectRoot: string,
-): Promise<string | undefined> => {
-  const bundle = await buildThirdPartyBundle(projectRoot);
-  if (!bundle) return undefined;
+): Promise<SyncThirdPartyBundleResult> => {
+  let specifiers: string[];
+  try {
+    specifiers = await collectThirdPartySpecifiersForRoots(roots);
+  } catch (error) {
+    if (isAxiosError(error) && error.response?.status === 404) {
+      const reason =
+        'This Poly instance does not support third-party bundles.';
+      shell.echo(
+        chalk.yellow('WARNING:'),
+        `${reason} Skipping third-party bundle upload.`,
+      );
+      return { status: 'skipped', reason, packages: [] };
+    }
+    throw error;
+  }
 
-  const mint = await mintThirdPartyBundleUploadUrl(applicationId, bundle.hash);
+  const bundle = await buildThirdPartyBundle(specifiers, projectRoot);
+  if (!bundle) return { status: 'empty' };
+
+  let mint;
+  try {
+    mint = await mintThirdPartyBundleUploadUrl(applicationId, bundle.hash);
+  } catch (error) {
+    if (error instanceof Error && error.message === S3_NOT_CONFIGURED_ERROR) {
+      return {
+        status: 'skipped',
+        reason: S3_NOT_CONFIGURED_ERROR,
+        packages: bundle.packages,
+      };
+    }
+    if (isAxiosError(error) && error.response?.status === 404) {
+      return {
+        status: 'skipped',
+        reason: 'This Poly instance does not support third-party bundles',
+        packages: bundle.packages,
+      };
+    }
+    throw error;
+  }
+
   if (mint.status === 'upload_required') {
     if (!mint.uploadUrl) {
       throw new Error(
@@ -229,7 +278,7 @@ const syncThirdPartyBundle = async (
       mint.method,
     );
   }
-  return bundle.hash;
+  return { status: 'uploaded', hash: bundle.hash };
 };
 
 export const addCanopyV2Application = async (
@@ -257,7 +306,7 @@ export const addCanopyV2Application = async (
       creating: true,
       roots: input.roots,
       publicAccess: input.publicAccess,
-    });
+    })!;
     const initialBody = buildCanopyV2ApplicationBody({
       name: input.name,
       subdomain,
@@ -266,10 +315,20 @@ export const addCanopyV2Application = async (
     });
     report?.(false);
     let application = await createApplication(initialBody);
-    const thirdPartyBundleHash = await syncThirdPartyBundle(
+    const bundleSync = await syncThirdPartyBundle(
       application.id,
+      initialConfig.roots,
       projectRoot,
     );
+    if (bundleSync.status === 'skipped' && bundleSync.packages.length > 0) {
+      throw new Error(
+        `Application "${application.name}" (${application.id}) was created without its third-party bundle (${bundleSync.reason}). Packages needed: ${bundleSync.packages.join(
+          ', ',
+        )}. Re-run the publish to update it.`,
+      );
+    }
+    const thirdPartyBundleHash =
+      bundleSync.status === 'uploaded' ? bundleSync.hash : undefined;
     if (thirdPartyBundleHash) {
       const updatedConfig = resolveCanopyV2WriteConfig({
         creating: true,
@@ -294,27 +353,46 @@ export const addCanopyV2Application = async (
     };
   }
 
-  const thirdPartyBundleHash = await syncThirdPartyBundle(
-    existing.id,
-    projectRoot,
-  );
   // PATCH replaces the whole config, and the list response omits it.
-  // An update that changes only a subset of config fields has to load the rest.
-  const needsExistingConfig =
-    (Boolean(input.roots) && input.publicAccess === undefined) ||
-    (!input.roots && input.publicAccess !== undefined) ||
-    (thirdPartyBundleHash !== undefined &&
-      (!input.roots || input.publicAccess === undefined));
-  const existingConfig = needsExistingConfig
+  // Always load the existing application when updating config so stored roots,
+  // publicAccess, and thirdPartyBundleHash are available.
+  const updatingConfig =
+    Boolean(input.roots) || input.publicAccess !== undefined;
+  const existingConfig = updatingConfig
     ? (await getApplication(existing.id)).config
     : undefined;
-  const config = resolveCanopyV2WriteConfig({
+  const baseConfig = resolveCanopyV2WriteConfig({
     creating: false,
     roots: input.roots,
     publicAccess: input.publicAccess,
-    thirdPartyBundleHash,
     existingConfig,
   });
+  let thirdPartyBundleHash: string | undefined;
+  if (baseConfig) {
+    const bundleSync = await syncThirdPartyBundle(
+      existing.id,
+      baseConfig.roots,
+      projectRoot,
+    );
+    if (bundleSync.status === 'uploaded') {
+      thirdPartyBundleHash = bundleSync.hash;
+    } else if (bundleSync.status === 'skipped') {
+      if (bundleSync.packages.length > 0) {
+        throw new Error(
+          `Third-party bundle could not be uploaded (${bundleSync.reason}). Packages needed: ${bundleSync.packages.join(
+            ', ',
+          )}. The application was not updated.`,
+        );
+      }
+      thirdPartyBundleHash =
+        existingConfig?.thirdPartyBundleHash ?? undefined;
+    }
+    // When status === 'empty', omit thirdPartyBundleHash to clear any stale hash.
+  }
+  const config =
+    baseConfig && thirdPartyBundleHash !== undefined
+      ? { ...baseConfig, thirdPartyBundleHash }
+      : baseConfig;
   const body = buildCanopyV2ApplicationBody({
     name: input.name,
     subdomain,

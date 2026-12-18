@@ -2,6 +2,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import shell from 'shelljs';
 import * as api from '../src/api';
 import * as http from '../src/http';
 import {
@@ -14,9 +15,11 @@ import {
 } from '../src/component/applications';
 import {
   buildThirdPartyBundle,
-  readThirdPartyDependencies,
+  collectThirdPartySpecifiersForRoots,
   sha256Hex,
+  THIRD_PARTY_BUNDLE_BROWSER_HINT,
 } from '../src/component/thirdPartyBundle';
+import { ComponentFunctionDetailsDto, Specification } from '../src/types';
 
 describe('canopy-v2 application body', () => {
   test('sends roots and publicAccess inside config', () => {
@@ -159,8 +162,61 @@ const writeFixturePkg = (
     JSON.stringify({ name, version: '1.0.0', main: 'index.js', module: 'index.js' }),
   );
   for (const [file, contents] of Object.entries(files)) {
-    fs.writeFileSync(path.join(pkgDir, file), contents);
+    const filePath = path.join(pkgDir, file);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, contents);
   }
+};
+
+const componentSpec = (
+  contextName: string,
+  id: string,
+  deps: Array<{ path: string; id: string }> = [],
+): Specification =>
+  ({
+    id,
+    type: 'componentFunction',
+    name: contextName.split('.').pop() || contextName,
+    context: contextName.split('.').slice(0, -1).join('.'),
+    contextName,
+    internalDependencies: deps.length ? { componentFunction: deps } : null,
+  }) as unknown as Specification;
+
+const mockComponentGraph = (
+  nodes: Record<
+    string,
+    {
+      id: string;
+      sourceCode: string;
+      code?: string;
+      deps?: Array<{ path: string; id: string }>;
+    }
+  >,
+) => {
+  const specs = Object.entries(nodes).map(([contextName, node]) =>
+    componentSpec(contextName, node.id, node.deps),
+  );
+  jest.spyOn(api, 'getSpecs').mockResolvedValue(specs);
+  const byId = new Map<string, ComponentFunctionDetailsDto>();
+  for (const [contextName, node] of Object.entries(nodes)) {
+    byId.set(node.id, {
+      id: node.id,
+      name: contextName.split('.').pop() || contextName,
+      context: contextName.split('.').slice(0, -1).join('.'),
+      sourceCode: node.sourceCode,
+      code: node.code ?? '',
+      internalDependencies: node.deps?.length
+        ? { componentFunction: node.deps }
+        : null,
+    } as unknown as ComponentFunctionDetailsDto);
+  }
+  jest
+    .spyOn(api, 'getComponentFunctionById')
+    .mockImplementation(async (id: string) => {
+      const found = byId.get(id);
+      if (!found) throw new Error(`Missing mock component ${id}`);
+      return found;
+    });
 };
 
 describe('addCanopyV2Application', () => {
@@ -177,6 +233,17 @@ describe('addCanopyV2Application', () => {
     jest.spyOn(api, 'getAuthData').mockResolvedValue({
       environment: { subdomain: 'dev' },
     } as Awaited<ReturnType<typeof api.getAuthData>>);
+    jest.spyOn(api, 'getSpecs').mockResolvedValue([]);
+    jest.spyOn(api, 'getApplication').mockResolvedValue({
+      id: 'app-1',
+      name: 'demo',
+      version: 2,
+      subdomain: 'demo',
+      config: {
+        publicAccess: false,
+        roots: { '/': { component: 'myapp.App' } },
+      },
+    });
   });
 
   afterEach(() => {
@@ -251,7 +318,7 @@ describe('addCanopyV2Application', () => {
     });
   });
 
-  test('only react and polyapi dependencies => no upload-url and no thirdPartyBundleHash', async () => {
+  test('only react imports in reachable components => no upload-url and no thirdPartyBundleHash even if package.json has node deps', async () => {
     fs.writeFileSync(
       path.join(tmp, 'package.json'),
       JSON.stringify({
@@ -259,12 +326,18 @@ describe('addCanopyV2Application', () => {
           react: '18.3.1',
           'react-dom': '18.3.1',
           polyapi: '0.28.9',
-        },
-        devDependencies: {
-          lodash: '4.18.1',
+          'ts-node': '10.9.2',
+          typescript: '6.0.3',
         },
       }),
     );
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import React from 'react';\nexport const App = () => <div />;\n",
+        code: 'import { react as __poly_react } from "poly:vendor";\nexport const App = () => null;\n',
+      },
+    });
     jest.spyOn(api, 'listApplications').mockResolvedValue([]);
     const create = jest.spyOn(api, 'createApplication').mockResolvedValue({
       id: 'app-react-only',
@@ -296,20 +369,33 @@ describe('addCanopyV2Application', () => {
     });
   });
 
-  test('lodash in package.json dependencies => POST hash, PUT when upload_required without Authorization, PATCH thirdPartyBundleHash', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({
-        dependencies: {
-          react: '18.3.1',
-          'react-dom': '18.3.1',
-          polyapi: '0.28.9',
-          lodash: '1.0.0',
-        },
-      }),
-    );
+  test('walks connected components, bundles root + subpath + devDependency imports, POSTs hash, PUTs without Authorization, PATCHes thirdPartyBundleHash', async () => {
     writeFixturePkg(tmp, 'lodash', {
-      'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\nexport default { toUpper };\n',
+      'index.js':
+        'export const toUpper = (s) => String(s).toUpperCase();\nexport default { toUpper };\n',
+      'debounce.js':
+        'export default function debounce(fn) { return fn; }\n',
+    });
+    writeFixturePkg(tmp, 'clsx', {
+      'index.js':
+        'export default function clsx(...args) { return args.filter(Boolean).join(" "); }\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode:
+          "import React from 'react';\nimport _ from 'lodash';\nimport poly from 'polyapi';\nexport const App = () => <poly.myapp.Child label={_.toUpper('hi')} />;\n",
+        code:
+          'import { react as __poly_react } from "poly:vendor";\nimport { lodash as __poly_lodash } from "poly:third-party";\nimport { Child } from "poly:myapp.Child";\n',
+        deps: [{ path: 'myapp.Child', id: 'comp-child' }],
+      },
+      'myapp.Child': {
+        id: 'comp-child',
+        sourceCode:
+          "import debounce from 'lodash/debounce';\nimport clsx from 'clsx';\nexport const Child = ({ label }) => debounce(() => clsx('a', label));\n",
+        code:
+          'import { clsx as __poly_clsx, lodashDebounce as __poly_lodashDebounce } from "poly:third-party";\n',
+      },
     });
 
     jest.spyOn(api, 'listApplications').mockResolvedValue([
@@ -374,6 +460,10 @@ describe('addCanopyV2Application', () => {
     });
     expect(putConfig.headers).not.toHaveProperty('Authorization');
     expect(Buffer.isBuffer(putConfig.body)).toBe(true);
+    const bundleText = (putConfig.body as Buffer).toString('utf8');
+    expect(bundleText).toContain('lodash');
+    expect(bundleText).toContain('lodashDebounce');
+    expect(bundleText).toContain('clsx');
     expect(sha256Hex(putConfig.body as Buffer)).toBe(
       saved.thirdPartyBundleHash,
     );
@@ -396,16 +486,15 @@ describe('addCanopyV2Application', () => {
   });
 
   test('second publish with the same hash (status === exists) skips PUT', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({
-        dependencies: {
-          lodash: '1.0.0',
-        },
-      }),
-    );
     writeFixturePkg(tmp, 'lodash', {
       'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
     });
 
     jest.spyOn(api, 'listApplications').mockResolvedValue([
@@ -463,13 +552,16 @@ describe('addCanopyV2Application', () => {
     });
   });
 
-  test('creating a new application with third-party deps creates app first, uploads bundle, then patches thirdPartyBundleHash', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({ dependencies: { lodash: '1.0.0' } }),
-    );
+  test('creating a new application with third-party imports creates app first, uploads bundle, then patches thirdPartyBundleHash', async () => {
     writeFixturePkg(tmp, 'lodash', {
       'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
     });
 
     jest.spyOn(api, 'listApplications').mockResolvedValue([]);
@@ -516,18 +608,32 @@ describe('addCanopyV2Application', () => {
     });
   });
 
-  test('503 from mint upload-url fails with clear "S3 is not configured" error', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({ dependencies: { lodash: '1.0.0' } }),
-    );
+  test('503 from mint upload-url fails update publish without sending PATCH when third-party packages are needed', async () => {
     writeFixturePkg(tmp, 'lodash', {
       'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
     });
 
     jest.spyOn(api, 'listApplications').mockResolvedValue([
       { id: 'app-1', name: 'demo', version: 2, subdomain: 'demo' },
     ]);
+    jest.spyOn(api, 'getApplication').mockResolvedValue({
+      id: 'app-1',
+      name: 'demo',
+      version: 2,
+      subdomain: 'demo',
+      config: {
+        publicAccess: false,
+        roots: { '/': { component: 'myapp.App' } },
+        thirdPartyBundleHash: 'existing-hash-503',
+      },
+    });
     jest.spyOn(http, 'post').mockRejectedValue(
       new http.AxiosError('Request failed with status code 503', 'ERR_BAD_RESPONSE', undefined, undefined, {
         status: 503,
@@ -536,6 +642,8 @@ describe('addCanopyV2Application', () => {
         headers: {},
       }),
     );
+    const upload = jest.spyOn(api, 'uploadThirdPartyBundle');
+    const update = jest.spyOn(api, 'updateApplication');
 
     await expect(
       addCanopyV2Application({
@@ -544,16 +652,173 @@ describe('addCanopyV2Application', () => {
         publicAccess: false,
         projectRoot: tmp,
       }),
-    ).rejects.toThrow('S3 is not configured');
+    ).rejects.toThrow(
+      /Third-party bundle could not be uploaded[\s\S]*S3 is not configured[\s\S]*lodash[\s\S]*not updated/,
+    );
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  test('404 from mint upload-url fails update publish without sending PATCH when third-party packages are needed', async () => {
+    writeFixturePkg(tmp, 'lodash', {
+      'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
+    });
+
+    jest.spyOn(api, 'listApplications').mockResolvedValue([
+      { id: 'app-1', name: 'demo', version: 2, subdomain: 'demo' },
+    ]);
+    jest.spyOn(api, 'getApplication').mockResolvedValue({
+      id: 'app-1',
+      name: 'demo',
+      version: 2,
+      subdomain: 'demo',
+      config: {
+        publicAccess: false,
+        roots: { '/': { component: 'myapp.App' } },
+        thirdPartyBundleHash: 'existing-hash-404',
+      },
+    });
+    jest.spyOn(http, 'post').mockRejectedValue(
+      new http.AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 404,
+        statusText: 'Not Found',
+        data: { message: 'Cannot POST /applications/app-1/third-party-bundle/upload-url' },
+        headers: {},
+      }),
+    );
+    const upload = jest.spyOn(api, 'uploadThirdPartyBundle');
+    const update = jest.spyOn(api, 'updateApplication');
+
+    await expect(
+      addCanopyV2Application({
+        name: 'demo',
+        roots: { '/': { component: 'myapp.App' } },
+        publicAccess: false,
+        projectRoot: tmp,
+      }),
+    ).rejects.toThrow(
+      /Third-party bundle could not be uploaded[\s\S]*lodash[\s\S]*not updated/,
+    );
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  test('503 from mint upload-url on create fails with message that app was created without bundle and skips second PATCH', async () => {
+    writeFixturePkg(tmp, 'lodash', {
+      'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
+    });
+
+    jest.spyOn(api, 'listApplications').mockResolvedValue([]);
+    const create = jest.spyOn(api, 'createApplication').mockResolvedValue({
+      id: 'new-app-503',
+      name: 'demo',
+    });
+    jest.spyOn(http, 'post').mockRejectedValue(
+      new http.AxiosError('Request failed with status code 503', 'ERR_BAD_RESPONSE', undefined, undefined, {
+        status: 503,
+        statusText: 'Service Unavailable',
+        data: { message: 'S3 bucket missing' },
+        headers: {},
+      }),
+    );
+    const upload = jest.spyOn(api, 'uploadThirdPartyBundle');
+    const update = jest.spyOn(api, 'updateApplication');
+
+    await expect(
+      addCanopyV2Application({
+        name: 'demo',
+        roots: { '/': { component: 'myapp.App' } },
+        projectRoot: tmp,
+      }),
+    ).rejects.toThrow(
+      /was created without its third-party bundle[\s\S]*S3 is not configured[\s\S]*lodash[\s\S]*Re-run the publish to update it/,
+    );
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(upload).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  test('clears a previously stored thirdPartyBundleHash when reachable components have no third-party imports', async () => {
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import React from 'react';\nexport const App = () => <div />;\n",
+        code: 'import React from "react";\nexport const App = () => null;\n',
+      },
+    });
+
+    jest.spyOn(api, 'listApplications').mockResolvedValue([
+      { id: 'app-1', name: 'demo', version: 2, subdomain: 'demo' },
+    ]);
+    jest.spyOn(api, 'getApplication').mockResolvedValue({
+      id: 'app-1',
+      name: 'demo',
+      version: 2,
+      subdomain: 'demo',
+      config: {
+        publicAccess: false,
+        roots: { '/': { component: 'myapp.App' } },
+        thirdPartyBundleHash: 'stale-hash-to-clear',
+      },
+    });
+    const mint = jest.spyOn(api, 'mintThirdPartyBundleUploadUrl');
+    const upload = jest.spyOn(api, 'uploadThirdPartyBundle');
+    const update = jest.spyOn(api, 'updateApplication').mockResolvedValue({
+      id: 'app-1',
+      name: 'demo',
+    });
+
+    const saved = await addCanopyV2Application({
+      name: 'demo',
+      roots: { '/': { component: 'myapp.App' } },
+      publicAccess: false,
+      projectRoot: tmp,
+    });
+
+    expect(saved.thirdPartyBundleHash).toBeUndefined();
+    expect(mint).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith('app-1', {
+      name: 'demo',
+      version: 2,
+      subdomain: 'demo',
+      config: {
+        roots: { '/': { component: 'myapp.App' } },
+        publicAccess: false,
+      },
+    });
+    expect(update.mock.calls[0][1].config).not.toHaveProperty(
+      'thirdPartyBundleHash',
+    );
   });
 
   test('401/403 from mint upload-url propagates AxiosError like other app APIs', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({ dependencies: { lodash: '1.0.0' } }),
-    );
     writeFixturePkg(tmp, 'lodash', {
       'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
     });
 
     jest.spyOn(api, 'listApplications').mockResolvedValue([
@@ -584,12 +849,15 @@ describe('addCanopyV2Application', () => {
   });
 
   test('non-2xx from S3 PUT fails publish and does not patch thirdPartyBundleHash', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({ dependencies: { lodash: '1.0.0' } }),
-    );
     writeFixturePkg(tmp, 'lodash', {
       'index.js': 'export const toUpper = (s) => String(s).toUpperCase();\n',
+    });
+    mockComponentGraph({
+      'myapp.App': {
+        id: 'comp-app',
+        sourceCode: "import _ from 'lodash';\nexport const App = () => _.toUpper('hi');\n",
+        code: 'import { lodash as __poly_lodash } from "poly:third-party";\n',
+      },
     });
 
     jest.spyOn(api, 'listApplications').mockResolvedValue([
@@ -632,48 +900,124 @@ describe('thirdPartyBundle', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test('reads only dependencies and excludes react-family and polyapi', () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({
-        dependencies: {
-          react: '18.3.1',
-          'react-dom': '18.3.1',
-          polyapi: '0.28.9',
-          'date-fns': '3.0.0',
-          lodash: '4.18.1',
-        },
-        devDependencies: {
-          typescript: '5.0.0',
-        },
-      }),
-    );
+  test('walks cyclic component graphs and skips tree-shaken imports', async () => {
+    mockComponentGraph({
+      'myapp.A': {
+        id: 'comp-a',
+        sourceCode:
+          "import React from 'react';\nimport unused from 'chalk';\nimport debounce from 'lodash/debounce';\nexport const A = () => debounce;\n",
+        code:
+          'import { react as __poly_react } from "poly:vendor";\nimport { lodashDebounce as __poly_lodashDebounce } from "poly:third-party";\n',
+        deps: [{ path: 'myapp.B', id: 'comp-b' }],
+      },
+      'myapp.B': {
+        id: 'comp-b',
+        sourceCode:
+          "import clsx from 'clsx';\nexport const B = () => clsx('x');\n",
+        code:
+          'import { clsx as __poly_clsx } from "poly:third-party";\n',
+        deps: [{ path: 'myapp.A', id: 'comp-a' }],
+      },
+    });
 
-    expect(readThirdPartyDependencies(tmp)).toEqual(['date-fns', 'lodash']);
+    const specifiers = await collectThirdPartySpecifiersForRoots({
+      '/': { component: 'myapp.A' },
+    });
+
+    expect(specifiers).toEqual(['clsx', 'lodash/debounce']);
   });
 
-  test('externalizes react inside third-party packages to poly:vendor', async () => {
-    fs.writeFileSync(
-      path.join(tmp, 'package.json'),
-      JSON.stringify({
-        dependencies: {
-          react: '18.3.1',
-          'my-widget': '1.0.0',
-        },
-      }),
-    );
+  test('externalizes react inside third-party packages as a bare import', async () => {
     writeFixturePkg(tmp, 'my-widget', {
       'index.js': "import React from 'react';\nexport const Widget = () => React.createElement('div', null, 'hi');\n",
     });
 
-    const bundle = await buildThirdPartyBundle(tmp);
+    const bundle = await buildThirdPartyBundle(['my-widget'], tmp);
     expect(bundle).not.toBeNull();
     expect(bundle!.packages).toEqual(['my-widget']);
-    expect(bundle!.code).toContain('poly:vendor');
-    expect(bundle!.code).not.toMatch(/from\s*["']react["']/);
+    expect(bundle!.code).not.toContain('poly:vendor');
+    expect(bundle!.code).toMatch(/from\s*["']react["']/);
     expect(bundle!.code).toContain('myWidget');
+  });
+
+  test('bundles nested node_modules, hoisted deps, and relative helpers', async () => {
+    writeFixturePkg(tmp, 'outer-pkg', {
+      'index.js':
+        "import { nestedValue } from 'nested-dep';\nimport { hoisted } from 'hoisted-dep';\nimport helper from './lib/helper.js';\nexport const outer = () => helper() + nestedValue + hoisted;\n",
+      'sub.js':
+        "import { nestedValue } from 'nested-dep';\nexport default function sub() { return nestedValue; }\n",
+      'lib/helper.js': 'export default function helper() { return "h"; }\n',
+    });
+    const nestedDir = path.join(
+      tmp,
+      'node_modules',
+      'outer-pkg',
+      'node_modules',
+      'nested-dep',
+    );
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nestedDir, 'package.json'),
+      JSON.stringify({ name: 'nested-dep', version: '1.0.0', main: 'index.js' }),
+    );
+    fs.writeFileSync(
+      path.join(nestedDir, 'index.js'),
+      'export const nestedValue = "nested";\n',
+    );
+    writeFixturePkg(tmp, 'hoisted-dep', {
+      'index.js': 'export const hoisted = "hoisted";\n',
+    });
+
+    const bundle = await buildThirdPartyBundle(
+      ['outer-pkg', 'outer-pkg/sub'],
+      tmp,
+    );
+    expect(bundle).not.toBeNull();
+    expect(bundle!.code).toContain('outerPkg');
+    expect(bundle!.code).toContain('outerPkgSub');
+    expect(bundle!.code).toContain('nested');
+    expect(bundle!.code).toContain('hoisted');
+    expect(bundle!.code).not.toMatch(/from\s*["']nested-dep["']/);
+    expect(bundle!.code).not.toMatch(/from\s*["']hoisted-dep["']/);
+  });
+
+  test('rewrites CJS require("react") inside third-party packages to a bare ESM import without a dynamic require shim', async () => {
+    writeFixturePkg(tmp, 'cjs-react-pkg', {
+      'index.js':
+        "const React = require('react');\nmodule.exports = { make: () => React.createElement('div') };\n",
+    });
+
+    const bundle = await buildThirdPartyBundle(['cjs-react-pkg'], tmp);
+    expect(bundle).not.toBeNull();
+    expect(bundle!.code).not.toContain('poly:vendor');
+    expect(bundle!.code).toMatch(/from\s*["']react["']/);
+    expect(bundle!.code).toContain('cjsReactPkg');
+    expect(bundle!.code).not.toContain('Dynamic require of');
+  });
+
+  test('includes browser hint when a package depends on Node built-ins', async () => {
+    writeFixturePkg(tmp, 'node-only-pkg', {
+      'index.js':
+        "const fs = require('fs');\nmodule.exports = { read: fs.readFileSync };\n",
+    });
+
+    await expect(
+      buildThirdPartyBundle(['node-only-pkg'], tmp),
+    ).rejects.toThrow(THIRD_PARTY_BUNDLE_BROWSER_HINT);
+  });
+
+  test('rejects unsupported react subpaths inside third-party packages', async () => {
+    writeFixturePkg(tmp, 'bad-react-dep', {
+      'index.js':
+        "import { renderToString } from 'react-dom/server.node';\nexport const render = () => renderToString(null);\n",
+    });
+
+    await expect(
+      buildThirdPartyBundle(['bad-react-dep'], tmp),
+    ).rejects.toThrow(/react-dom\/server\.node[\s\S]*react-dom\/server\.browser/);
   });
 });

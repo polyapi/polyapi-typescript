@@ -261,6 +261,20 @@ export const getPolyVendor = async (): Promise<PolyVendorDto> => {
   }
 };
 
+export const getComponentFunctionById = async (id: string) => {
+  return (
+    await http.get<ComponentFunctionDetailsDto>(
+      `${getApiBaseURL()}/functions/component/${encodeURIComponent(id)}`,
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          ...getApiHeaders(),
+        },
+      },
+    )
+  ).data;
+};
+
 export const createOrUpdateComponentFunction = async (
   data: CreateComponentFunctionDto,
 ) => {

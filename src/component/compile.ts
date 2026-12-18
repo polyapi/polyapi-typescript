@@ -10,8 +10,9 @@ import {
   isBareNpmSpecifier,
   isPolyApiSpecifier,
   isReactFamilySpecifier,
-  POLY_INSTANCE_VENDOR,
+  isSupportedReactSpecifier,
   POLY_THIRD_PARTY,
+  unsupportedReactSpecifierError,
 } from './types';
 
 const nodeRequire = createRequire(__filename);
@@ -182,6 +183,12 @@ const isThirdPartyNpmSpecifier = (specifier: string) =>
   !isReactFamilySpecifier(specifier) &&
   !isPolyApiSpecifier(specifier);
 
+const assertSupportedReactSpecifier = (specifier: string) => {
+  if (isReactFamilySpecifier(specifier) && !isSupportedReactSpecifier(specifier)) {
+    throw new Error(unsupportedReactSpecifierError(specifier));
+  }
+};
+
 const rewriteDynamicNpmImports = (
   code: string,
   includeThirdParty: boolean,
@@ -189,11 +196,7 @@ const rewriteDynamicNpmImports = (
   code.replace(
     /import\s*\(\s*(['"])([^'"]+)\1\s*\)/g,
     (match, quote: string, spec: string) => {
-      if (isReactFamilySpecifier(spec)) {
-        return `import(${quote}${POLY_INSTANCE_VENDOR}${quote}).then(m => m.${vendorExportName(
-          spec,
-        )})`;
-      }
+      assertSupportedReactSpecifier(spec);
       if (includeThirdParty && isThirdPartyNpmSpecifier(spec)) {
         return `import(${quote}${POLY_THIRD_PARTY}${quote}).then(m => m.${vendorExportName(
           spec,
@@ -225,7 +228,6 @@ export const rewriteNpmImportsToVendor = (
   );
 
   const npmBindings: NpmBinding[] = [];
-  const vendorSpecifiers = new Set<string>();
   const thirdPartySpecifiers = new Set<string>();
   const importish: string[] = [];
   const others: string[] = [];
@@ -241,12 +243,13 @@ export const rewriteNpmImportsToVendor = (
       ts.isStringLiteral(stmt.moduleSpecifier)
     ) {
       const spec = stmt.moduleSpecifier.text;
-      if (isReactFamilySpecifier(spec)) {
-        vendorSpecifiers.add(spec);
-        npmBindings.push(...collectImportBindings(stmt, spec));
-        continue;
-      }
+      assertSupportedReactSpecifier(spec);
       if (includeThirdParty && isThirdPartyNpmSpecifier(spec)) {
+        if (!stmt.importClause) {
+          throw new Error(
+            `Side-effect-only import "${spec}" is not supported. Use a named, default, or namespace import instead.`,
+          );
+        }
         thirdPartySpecifiers.add(spec);
         npmBindings.push(...collectImportBindings(stmt, spec));
         continue;
@@ -261,17 +264,7 @@ export const rewriteNpmImportsToVendor = (
       ts.isStringLiteral(stmt.moduleSpecifier)
     ) {
       const spec = stmt.moduleSpecifier.text;
-      if (isReactFamilySpecifier(spec)) {
-        vendorSpecifiers.add(spec);
-        extraAfter.push(
-          ...convertNpmReexport(
-            stmt,
-            vendorExportName(spec),
-            POLY_INSTANCE_VENDOR,
-          ),
-        );
-        continue;
-      }
+      assertSupportedReactSpecifier(spec);
       if (includeThirdParty && isThirdPartyNpmSpecifier(spec)) {
         thirdPartySpecifiers.add(spec);
         extraAfter.push(
@@ -290,21 +283,13 @@ export const rewriteNpmImportsToVendor = (
     others.push(stmt.getText(sourceFile));
   }
 
-  if (vendorSpecifiers.size === 0 && thirdPartySpecifiers.size === 0) {
+  if (thirdPartySpecifiers.size === 0) {
     return rewriteDynamicNpmImports(code, includeThirdParty);
   }
 
-  const vendorImports: string[] = [];
-  if (vendorSpecifiers.size > 0) {
-    vendorImports.push(
-      vendorImportLine(POLY_INSTANCE_VENDOR, [...vendorSpecifiers]),
-    );
-  }
-  if (thirdPartySpecifiers.size > 0) {
-    vendorImports.push(
-      vendorImportLine(POLY_THIRD_PARTY, [...thirdPartySpecifiers]),
-    );
-  }
+  const vendorImports = [
+    vendorImportLine(POLY_THIRD_PARTY, [...thirdPartySpecifiers]),
+  ];
 
   const consts = npmBindings.flatMap((binding) => {
     if (binding.kind === 'sideEffect' || !binding.local) return [];
@@ -373,8 +358,7 @@ export const findBareNpmSpecifiersInCode = (code: string): string[] => {
     if (
       ts.isImportDeclaration(node) &&
       ts.isStringLiteral(node.moduleSpecifier) &&
-      isBareNpmSpecifier(node.moduleSpecifier.text) &&
-      !isPolyApiSpecifier(node.moduleSpecifier.text)
+      isThirdPartyNpmSpecifier(node.moduleSpecifier.text)
     ) {
       found.push(node.moduleSpecifier.text);
     }
@@ -382,8 +366,7 @@ export const findBareNpmSpecifiersInCode = (code: string): string[] => {
       ts.isExportDeclaration(node) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier) &&
-      isBareNpmSpecifier(node.moduleSpecifier.text) &&
-      !isPolyApiSpecifier(node.moduleSpecifier.text)
+      isThirdPartyNpmSpecifier(node.moduleSpecifier.text)
     ) {
       found.push(node.moduleSpecifier.text);
     }
@@ -395,8 +378,7 @@ export const findBareNpmSpecifiersInCode = (code: string): string[] => {
       if (
         arg &&
         ts.isStringLiteral(arg) &&
-        isBareNpmSpecifier(arg.text) &&
-        !isPolyApiSpecifier(arg.text)
+        isThirdPartyNpmSpecifier(arg.text)
       ) {
         found.push(arg.text);
       }
@@ -560,15 +542,20 @@ export const compileComponentFile = async (
   options: CompileComponentOptions,
 ): Promise<CompileResult> => {
   const absFile = resolveExistingPath(filePath);
+  const sourceCode = fs.readFileSync(absFile, 'utf8');
+  const sourceNpmSpecifiers = collectNpmSpecifiersFromSource(
+    sourceCode,
+    absFile,
+  );
+  for (const spec of sourceNpmSpecifiers) {
+    assertSupportedReactSpecifier(spec);
+  }
   typecheckComponentFile(absFile, {
     projectRoot: options.projectRoot,
     npmResolveDir: options.npmResolveDir,
   });
-  const sourceCode = fs.readFileSync(absFile, 'utf8');
   const resolvedPoly = await resolvePolyComponentImports(sourceCode, absFile);
-  const npmSpecifiers = new Set<string>(
-    collectNpmSpecifiersFromSource(sourceCode, absFile),
-  );
+  const npmSpecifiers = new Set<string>(sourceNpmSpecifiers);
 
   const result = await esbuild.build({
     absWorkingDir: options.projectRoot,

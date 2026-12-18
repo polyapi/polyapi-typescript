@@ -20,13 +20,33 @@ export const packageRoot = (specifier: string): string => {
   return specifier.split('/')[0];
 };
 
+export const SUPPORTED_REACT_SPECIFIERS = [
+  'react',
+  'react/jsx-runtime',
+  'react-dom',
+  'react-dom/client',
+  'react-dom/server',
+  'react-dom/server.browser',
+] as const;
+
+const SUPPORTED_REACT_SPECIFIER_SET = new Set<string>(
+  SUPPORTED_REACT_SPECIFIERS,
+);
+
 export const isReactFamilyPackage = (pkg: string) =>
   pkg === 'react' || pkg === 'react-dom';
 
 export const isReactFamilySpecifier = (specifier: string) =>
   isReactFamilyPackage(packageRoot(specifier));
 
-export const POLY_INSTANCE_VENDOR = 'poly:vendor';
+export const isSupportedReactSpecifier = (specifier: string) =>
+  SUPPORTED_REACT_SPECIFIER_SET.has(specifier);
+
+export const unsupportedReactSpecifierError = (specifier: string) =>
+  `Unsupported React specifier "${specifier}". Supported React specifiers are: ${SUPPORTED_REACT_SPECIFIERS.join(
+    ', ',
+  )}.`;
+
 export const POLY_THIRD_PARTY = 'poly:third-party';
 
 export const isRelativeSpecifier = (specifier: string) =>
