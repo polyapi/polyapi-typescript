@@ -1,0 +1,42 @@
+name: Docker push with retry
+description: >-
+  Pushes a local Docker image and retries with increasing waits. GHCR intermittently answers
+  "denied" on the first push to a new package and accepts the same push a few minutes later.
+  Log in to the registry before using this action.
+
+inputs:
+  image:
+    description: Full image reference to push, including the tag
+    required: true
+  max-attempts:
+    description: How many times to try the push
+    required: false
+    default: '6'
+  backoff-seconds:
+    description: Wait after attempt N is N times this value (defaults add up to 5 minutes)
+    required: false
+    default: '20'
+
+runs:
+  using: composite
+  steps:
+    - name: Push image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        BACKOFF_SECONDS: ${{ inputs.backoff-seconds }}
+      run: |
+        set -euo pipefail
+        for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+          if docker push "$IMAGE"; then
+            exit 0
+          fi
+          if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+            SLEEP_SECONDS=$((attempt * BACKOFF_SECONDS))
+            echo "Attempt $attempt/$MAX_ATTEMPTS: push failed, retrying in ${SLEEP_SECONDS}s..."
+            sleep "$SLEEP_SECONDS"
+          fi
+        done
+        echo "Failed to push $IMAGE after $MAX_ATTEMPTS attempts" >&2
+        exit 1
