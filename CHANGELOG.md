@@ -1,3 +1,7 @@
+### 0.28.10
+
+- Just testing new deploy pipeline.
+
 ### 0.28.9
 
 - Adding a component function type. Publish one with `poly function add <name> <file> --component` or `--type component`.
