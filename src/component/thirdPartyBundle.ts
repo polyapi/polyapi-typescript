@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import { createRequire } from 'module';
 import path from 'path';
 import * as esbuild from 'esbuild';
 import ts from 'typescript';
@@ -117,10 +116,8 @@ export const entryFileNameForSpecifier = (specifier: string): string => {
 export const extractThirdPartySpecifiersFromComponent = (
   component: Pick<ComponentFunctionDetailsDto, 'sourceCode' | 'code'>,
 ): string[] => {
-  const source = component.code || component.sourceCode;
-  if (!source) return [];
-  const fileName = component.code ? 'component.js' : 'component.tsx';
-  return collectNpmSpecifiersFromSource(source, fileName).filter(
+  if (!component.code) return [];
+  return collectNpmSpecifiersFromSource(component.code, 'component.js').filter(
     (spec) => !isReactFamilySpecifier(spec) && !isPolyApiSpecifier(spec),
   );
 };
@@ -293,34 +290,8 @@ const inspectResolvedModule = (
 const isExportableIdentifier = (name: string): boolean =>
   VALID_JS_IDENTIFIER.test(name) && !JS_RESERVED_WORDS.has(name);
 
-const extractCjsNamedExports = (
-  resolvedPath: string,
-  staticFallback: string[],
-): string[] => {
-  const staticNames = staticFallback.filter(isExportableIdentifier);
-  if (staticNames.length > 0) {
-    return [...new Set(staticNames)].sort();
-  }
-  const names = new Set<string>();
-  try {
-    const req = createRequire(resolvedPath);
-    const loaded = req(resolvedPath);
-    if (
-      loaded &&
-      (typeof loaded === 'object' || typeof loaded === 'function')
-    ) {
-      for (const key of Object.keys(loaded)) {
-        if (isExportableIdentifier(key)) {
-          names.add(key);
-        }
-      }
-    }
-  } catch {
-    // Browser-only CJS modules or modules requiring externalized React may fail
-    // to execute in Node; default export still works.
-  }
-  return [...names].sort();
-};
+const extractCjsNamedExports = (staticFallback: string[]): string[] =>
+  [...new Set(staticFallback.filter(isExportableIdentifier))].sort();
 
 const generateEntrySource = (
   specifier: string,
@@ -337,10 +308,7 @@ const generateEntrySource = (
     return `${lines.join('\n')}\n`;
   }
 
-  const namedExports = extractCjsNamedExports(
-    resolvedPath,
-    info.staticCjsExports,
-  );
+  const namedExports = extractCjsNamedExports(info.staticCjsExports);
   const lines = [
     `import * as __ns from ${lit};`,
     `const __def = __ns.default !== undefined ? __ns.default : __ns;`,

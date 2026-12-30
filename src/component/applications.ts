@@ -225,11 +225,15 @@ const isS3NotConfiguredError = (error: unknown): error is Error =>
   (error.message === S3_NOT_CONFIGURED_ERROR ||
     error.message.startsWith(`${S3_NOT_CONFIGURED_ERROR} (`));
 
-const syncThirdPartyBundle = async (
-  applicationId: string,
+type PreparedThirdPartyBundle =
+  | { status: 'ready'; bundle: NonNullable<Awaited<ReturnType<typeof buildThirdPartyBundle>>> }
+  | { status: 'empty' }
+  | { status: 'skipped'; reason: string };
+
+const prepareThirdPartyBundle = async (
   roots: Record<string, CanopyV2RootConfig>,
   projectRoot: string,
-): Promise<SyncThirdPartyBundleResult> => {
+): Promise<PreparedThirdPartyBundle> => {
   let specifiers: string[];
   try {
     specifiers = await collectThirdPartySpecifiersForRoots(roots);
@@ -241,14 +245,20 @@ const syncThirdPartyBundle = async (
         chalk.yellow('WARNING:'),
         `${reason} Skipping third-party bundle upload.`,
       );
-      return { status: 'skipped', reason, packages: [] };
+      return { status: 'skipped', reason };
     }
     throw error;
   }
 
   const bundle = await buildThirdPartyBundle(specifiers, projectRoot);
   if (!bundle) return { status: 'empty' };
+  return { status: 'ready', bundle };
+};
 
+const uploadPreparedThirdPartyBundle = async (
+  applicationId: string,
+  bundle: NonNullable<Awaited<ReturnType<typeof buildThirdPartyBundle>>>,
+): Promise<SyncThirdPartyBundleResult> => {
   let mint;
   try {
     mint = await mintThirdPartyBundleUploadUrl(
@@ -301,6 +311,19 @@ const syncThirdPartyBundle = async (
   };
 };
 
+const syncThirdPartyBundle = async (
+  applicationId: string,
+  roots: Record<string, CanopyV2RootConfig>,
+  projectRoot: string,
+): Promise<SyncThirdPartyBundleResult> => {
+  const prepared = await prepareThirdPartyBundle(roots, projectRoot);
+  if (prepared.status === 'empty') return { status: 'empty' };
+  if (prepared.status === 'skipped') {
+    return { status: 'skipped', reason: prepared.reason, packages: [] };
+  }
+  return uploadPreparedThirdPartyBundle(applicationId, prepared.bundle);
+};
+
 export const addCanopyV2Application = async (
   input: CanopyV2ApplicationInput,
   report?: (updating: boolean) => void,
@@ -327,6 +350,12 @@ export const addCanopyV2Application = async (
       roots: input.roots,
       publicAccess: input.publicAccess,
     })!;
+    // Validate and build the third-party bundle before creating the application
+    // so bundling errors never leave behind a partially created app.
+    const prepared = await prepareThirdPartyBundle(
+      initialConfig.roots,
+      projectRoot,
+    );
     const initialBody = buildCanopyV2ApplicationBody({
       name: input.name,
       subdomain,
@@ -335,11 +364,12 @@ export const addCanopyV2Application = async (
     });
     report?.(false);
     let application = await createApplication(initialBody);
-    const bundleSync = await syncThirdPartyBundle(
-      application.id,
-      initialConfig.roots,
-      projectRoot,
-    );
+    const bundleSync: SyncThirdPartyBundleResult =
+      prepared.status === 'ready'
+        ? await uploadPreparedThirdPartyBundle(application.id, prepared.bundle)
+        : prepared.status === 'empty'
+        ? { status: 'empty' }
+        : { status: 'skipped', reason: prepared.reason, packages: [] };
     if (bundleSync.status === 'skipped' && bundleSync.packages.length > 0) {
       throw new Error(
         `Application "${application.name}" (${application.id}) was created without its third-party bundle (${bundleSync.reason}). Packages needed: ${bundleSync.packages.join(
