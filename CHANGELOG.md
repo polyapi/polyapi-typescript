@@ -1,3 +1,13 @@
+### 0.28.11
+
+- Canopy v2 applications can now use npm packages from components. `poly application add` walks the components reachable from the application's `--root` routes, builds a code-split ESM bundle for the third-party packages their compiled `code` imports, uploads each file under `/thirdPartyBundles/{app}-{env}/{fileName}` via presigned S3 URLs, and saves the specifier-to-filename map in `config.thirdPartyImports`.
+- Third-party packages keep their standard bare ESM specifiers in compiled components (mapped at runtime via the import map in `canopy-spa`). The old "Only poly vendor libraries can be imported" error is removed.
+- React imports in components and third-party packages stay standard bare imports (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `react-dom/server`, `react-dom/server.browser`) instead of being rewritten to `poly:vendor`. Other `react` or `react-dom` subpaths, such as `react/jsx-dev-runtime` or `react-dom/server.node`, fail compilation and name the supported specifiers.
+- Side-effect-only imports of third-party packages are preserved as bare imports.
+- CommonJS named exports are extracted statically from the module source (without executing third-party package code via `require()` during bundling).
+- `poly application add` validates and builds the third-party bundle before creating a new application, and fails instead of silently dropping the bundle when the server cannot accept it. On update, the application is not changed. On create, if S3 is unconfigured/unsupported after creation, the error asks you to re-run the publish. Applications whose components need no third-party packages publish as before.
+- Bundling errors from Node-only modules now include a hint to use a browser-compatible package or a Poly server function.
+
 ### 0.28.10
 
 - Just testing new deploy pipeline.
