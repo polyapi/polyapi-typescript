@@ -286,6 +286,9 @@ export const createOrUpdateComponentFunction = async (
     code: data.code,
     internalDependencies: data.internalDependencies,
   };
+  if (data.typeDeclarations !== undefined) {
+    body.typeDeclarations = data.typeDeclarations;
+  }
   if (data.visibility) {
     body.visibility = data.visibility;
   }
@@ -315,6 +318,9 @@ export const updateComponentFunction = async (
     code: data.code,
     internalDependencies: data.internalDependencies,
   };
+  if (data.typeDeclarations !== undefined) {
+    body.typeDeclarations = data.typeDeclarations;
+  }
   if (data.visibility) {
     body.visibility = data.visibility;
   }

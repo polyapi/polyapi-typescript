@@ -414,6 +414,7 @@ void yargs
             name,
             file,
             visibility,
+            skipGenerate,
           );
           return;
         }

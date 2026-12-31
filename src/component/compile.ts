@@ -259,12 +259,16 @@ const getComponentCompilerOptions = (
 const isNodeModulesFile = (fileName: string) =>
   fileName.includes(`${path.sep}node_modules${path.sep}`);
 
-export const typecheckComponentFile = (
+const createComponentProgram = (
   filePath: string,
   options: { projectRoot: string; npmResolveDir?: string },
+  extraCompilerOptions?: ts.CompilerOptions,
 ) => {
   const npmResolveDir = options.npmResolveDir || options.projectRoot;
-  const compilerOptions = getComponentCompilerOptions(options.projectRoot);
+  const compilerOptions: ts.CompilerOptions = {
+    ...getComponentCompilerOptions(options.projectRoot),
+    ...extraCompilerOptions,
+  };
   const host = ts.createCompilerHost(compilerOptions, true);
   const fallbackContaining = path.join(npmResolveDir, '__poly_resolve.ts');
 
@@ -307,6 +311,15 @@ export const typecheckComponentFile = (
     host,
   });
 
+  return program;
+};
+
+export const typecheckComponentFile = (
+  filePath: string,
+  options: { projectRoot: string; npmResolveDir?: string },
+) => {
+  const program = createComponentProgram(filePath, options);
+
   const diagnostics = ts.getPreEmitDiagnostics(program).filter((diagnostic) => {
     if (diagnostic.category !== ts.DiagnosticCategory.Error) return false;
     if (diagnostic.file && isNodeModulesFile(diagnostic.file.fileName)) {
@@ -325,6 +338,41 @@ export const typecheckComponentFile = (
   throw new Error(`TypeScript compile failed:\n${formatted.trim()}`);
 };
 
+export const emitComponentDeclaration = (
+  filePath: string,
+  options: { projectRoot: string; npmResolveDir?: string },
+): string | null => {
+  const program = createComponentProgram(filePath, options, {
+    noEmit: false,
+    declaration: true,
+    emitDeclarationOnly: true,
+    declarationDir: undefined,
+    outDir: undefined,
+  });
+  const sourceFile =
+    program.getSourceFile(filePath) ||
+    program.getSourceFile(path.resolve(filePath));
+  if (!sourceFile) return null;
+
+  let emitted: string | null = null;
+  const emitResult = program.emit(
+    sourceFile,
+    (outFileName, data) => {
+      if (outFileName.endsWith('.d.ts')) {
+        emitted = data;
+      }
+    },
+    undefined,
+    true,
+  );
+
+  if (emitResult.emitSkipped || !emitted) {
+    return null;
+  }
+  const trimmed = emitted.trimEnd();
+  return trimmed ? `${trimmed}\n` : null;
+};
+
 export const compileComponentFile = async (
   filePath: string,
   options: CompileComponentOptions,
@@ -339,6 +387,10 @@ export const compileComponentFile = async (
     assertSupportedReactSpecifier(spec);
   }
   typecheckComponentFile(absFile, {
+    projectRoot: options.projectRoot,
+    npmResolveDir: options.npmResolveDir,
+  });
+  const typeDeclarations = emitComponentDeclaration(absFile, {
     projectRoot: options.projectRoot,
     npmResolveDir: options.npmResolveDir,
   });
@@ -440,6 +492,7 @@ export const compileComponentFile = async (
   return {
     sourceCode,
     code,
+    typeDeclarations,
     imports: uniquePreserve(resolvedPoly.imports),
     internalDependencies: resolvedPoly.internalDependencies,
     npmSpecifiers: uniquePreserve([...npmSpecifiers]),

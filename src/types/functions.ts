@@ -250,12 +250,14 @@ export interface CreateComponentFunctionDto {
   context: string;
   sourceCode: string;
   code: string;
+  typeDeclarations?: string | null;
   internalDependencies: PolyInternalDependencies | null;
   visibility?: Visibility;
 }
 
 export interface ComponentFunctionDetailsDto extends FunctionDetailsDto {
   sourceCode?: string;
+  typeDeclarations?: string | null;
   internalDependencies?: PolyInternalDependencies | null;
   externalDependencies?: Record<string, string>;
 }

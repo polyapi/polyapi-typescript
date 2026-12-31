@@ -105,6 +105,7 @@ export const publishComponents = async (
     context: options.context,
     sourceCode: compiled.sourceCode,
     code: compiled.code,
+    typeDeclarations: compiled.typeDeclarations,
     internalDependencies: compiled.internalDependencies,
   };
   if (commandVisibility) body.visibility = commandVisibility;

@@ -3,6 +3,7 @@ import { PolyInternalDependencies } from '../types/functions';
 export type CompileResult = {
   sourceCode: string;
   code: string;
+  typeDeclarations: string | null;
   imports: string[];
   internalDependencies: PolyInternalDependencies | null;
   npmSpecifiers: string[];

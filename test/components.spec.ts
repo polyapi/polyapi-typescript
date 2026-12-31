@@ -434,6 +434,7 @@ export const App = () => <div>{_.toUpper('hello')}</div>;
     expect(body.code).not.toContain('poly:vendor');
     expect(body.code).not.toContain('poly:third-party');
     expect(body.code).toMatch(npmImportPattern('lodash'));
+    expect(body.typeDeclarations).toContain('export declare const App:');
   });
 
   test('tracks unused npm imports that esbuild tree-shakes without leaving bare imports', async () => {
@@ -707,6 +708,76 @@ describe('component sdk types', () => {
       expect(context).toContain('Button: any');
       expect(root).toContain('myapp: Myapp');
       expect(context).not.toContain('Button(');
+    } finally {
+      jest.restoreAllMocks();
+      fs.rmSync(libPath, { recursive: true, force: true });
+    }
+  });
+
+  test('writes component .d.ts files, intersects matching value exports, and handles module-only exports', async () => {
+    const libPath = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'poly-component-types-'),
+    );
+    jest
+      .spyOn(utils, 'loadTemplate')
+      .mockImplementation((fileName: string) =>
+        fs.readFileSync(
+          path.join(process.cwd(), 'templates', fileName),
+          'utf8',
+        ),
+      );
+    try {
+      const buttonDts = [
+        "import React from 'react';",
+        'export declare const Button: ({ label }: { label: string }) => React.JSX.Element;',
+      ].join('\n');
+      const themeDts = [
+        "import React from 'react';",
+        "export type ThemeMode = 'mint' | 'amber';",
+        'export declare const DemoThemeProvider: ({ children }: { children: React.ReactNode }) => React.JSX.Element;',
+        'export declare const useDemoTheme: () => { theme: ThemeMode; toggleTheme: () => void };',
+      ].join('\n');
+      const sessionDts = [
+        "import type { schemas } from 'polyapi';",
+        'export declare const getUser: () => Promise<schemas.User | null>;',
+      ].join('\n');
+      const typeOnlyNameDts = [
+        'export type Card = { title: string };',
+        'export declare const renderCard: (card: Card) => string;',
+      ].join('\n');
+
+      const componentSpec = (polyPath: string, typeDeclarations: string) =>
+        ({
+          ...polySpec('componentFunction', polyPath),
+          typeDeclarations,
+        }) as any;
+
+      await generateFunctionsTSDeclarationFile(libPath, [
+        componentSpec('myapp.Button', buttonDts),
+        componentSpec('myapp.DemoThemeContext', themeDts),
+        componentSpec('myapp.polySession', sessionDts),
+        componentSpec('myapp.Card', typeOnlyNameDts),
+      ]);
+
+      const context = fs.readFileSync(path.join(libPath, 'myapp.d.ts'), 'utf8');
+      expect(context).toContain(
+        "Button: typeof import('./components/myapp.Button').Button & typeof import('./components/myapp.Button');",
+      );
+      expect(context).toContain(
+        "DemoThemeContext: typeof import('./components/myapp.DemoThemeContext');",
+      );
+      expect(context).not.toContain('DemoThemeContext).DemoThemeContext');
+      expect(context).toContain(
+        "Card: typeof import('./components/myapp.Card');",
+      );
+      expect(context).not.toContain('Card).Card');
+
+      const writtenSession = fs.readFileSync(
+        path.join(libPath, 'components', 'myapp.polySession.d.ts'),
+        'utf8',
+      );
+      expect(writtenSession).toContain("from '../index'");
+      expect(writtenSession).not.toContain("from 'polyapi'");
     } finally {
       jest.restoreAllMocks();
       fs.rmSync(libPath, { recursive: true, force: true });

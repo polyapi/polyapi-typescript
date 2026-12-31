@@ -34,7 +34,7 @@ declare module "./index" {
       {{name}}: {{typeDeclaration}}
     {{/each}}
     {{#each componentDeclarations}}
-      {{name}}: any;
+      {{name}}: {{{type}}};
     {{/each}}
   }
 
