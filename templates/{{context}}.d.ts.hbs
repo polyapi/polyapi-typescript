@@ -46,4 +46,14 @@ declare module "./index" {
   }
   {{/each}}
 
+  {{#if componentTypeNamespaces}}
+  {{#each rawContextPaths}}
+  namespace {{this}} {
+  {{/each}}
+  {{{componentTypeNamespaces}}}
+  {{#each rawContextPaths}}
+  }
+  {{/each}}
+  {{/if}}
+
 }

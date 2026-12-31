@@ -746,6 +746,62 @@ const rewritePolyApiSpecifiers = (dts: string): string => {
   return updated;
 };
 
+const collectComponentTypeExports = (
+  dts: string,
+  moduleRef: string,
+): string[] => {
+  const sourceFile = ts.createSourceFile(
+    'component.d.ts',
+    dts,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const pushType = (
+    name: string,
+    typeParameters?: ts.NodeArray<ts.TypeParameterDeclaration>,
+  ) => {
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    if (typeParameters?.length) {
+      const lhs = typeParameters.map((p) => p.getText(sourceFile)).join(', ');
+      const rhs = typeParameters.map((p) => p.name.text).join(', ');
+      lines.push(`export type ${name}<${lhs}> = ${moduleRef}.${name}<${rhs}>;`);
+    } else {
+      lines.push(`export type ${name} = ${moduleRef}.${name};`);
+    }
+  };
+
+  for (const stmt of sourceFile.statements) {
+    if (
+      (ts.isTypeAliasDeclaration(stmt)
+        || ts.isInterfaceDeclaration(stmt)
+        || ts.isEnumDeclaration(stmt))
+      && hasExportModifier(stmt)
+      && stmt.name
+    ) {
+      const typeParameters =
+        ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)
+          ? stmt.typeParameters
+          : undefined;
+      pushType(stmt.name.text, typeParameters);
+    } else if (
+      ts.isExportDeclaration(stmt)
+      && stmt.exportClause
+      && ts.isNamedExports(stmt.exportClause)
+    ) {
+      for (const element of stmt.exportClause.elements) {
+        if (stmt.isTypeOnly || element.isTypeOnly) {
+          pushType(element.name.text);
+        }
+      }
+    }
+  }
+  return lines;
+};
+
 const toComponentDeclaration = (
   libPath: string,
   pathPrefix: string,
@@ -755,7 +811,7 @@ const toComponentDeclaration = (
   const name = specification.name.split('.').pop();
   const dts = specification.typeDeclarations?.trim();
   if (pathPrefix !== '.' || !dts) {
-    return { name, type: 'any' };
+    return { name, type: 'any', typeNamespace: '' };
   }
 
   const componentsDir = `${libPath}/components`;
@@ -780,15 +836,22 @@ const toComponentDeclaration = (
   fs.writeFileSync(moduleDtsPath, rewritten);
 
   const moduleRef = `import("./components/${specification.contextName}")`;
+  const typeExports = collectComponentTypeExports(rewritten, moduleRef);
+  const typeNamespace = typeExports.length
+    ? `namespace ${name} {\n${typeExports.join('\n')}\n}`
+    : '';
+
   if (hasMatchingValueExport(rewritten, name)) {
     return {
       name,
       type: `typeof ${moduleRef}.${name} & typeof ${moduleRef}`,
+      typeNamespace,
     };
   }
   return {
     name,
     type: `typeof ${moduleRef}`,
+    typeNamespace,
   };
 };
 
@@ -806,6 +869,8 @@ const generateTSContextDeclarationFile = async (
   );
   const contextPaths =
     context.path === '' ? [] : context.path.split('.').map(toPascalCase);
+  const rawContextPaths =
+    context.path === '' ? [] : context.path.split('.');
 
   const typeDeclarations = await getSpecificationsTypeDeclarations(
     contextPaths.join('.'),
@@ -888,11 +953,27 @@ const generateTSContextDeclarationFile = async (
     };
   };
 
+  const componentDeclarations = specifications
+    .filter((spec) => spec.type === 'componentFunction')
+    .map((spec) =>
+      toComponentDeclaration(
+        libPath,
+        pathPrefix,
+        spec as ComponentFunctionSpecification,
+        discovery,
+      ),
+    );
+  const componentTypeNamespaces = componentDeclarations
+    .map((decl) => decl.typeNamespace)
+    .filter(Boolean)
+    .join('\n');
+
   const outputPath = `${libPath}/${pathPrefix}/${context.fileName}`;
   let output = await prettyPrint(
     template({
       interfaceName: context.interfaceName,
       contextPaths,
+      rawContextPaths,
       typeDeclarations,
       functionDeclarations: specifications
         .filter((spec) => 'function' in spec)
@@ -903,16 +984,8 @@ const generateTSContextDeclarationFile = async (
       schemaDeclarations: specifications
         .filter((spec) => spec.type === 'schema')
         .map(toSchemaDeclaration),
-      componentDeclarations: specifications
-        .filter((spec) => spec.type === 'componentFunction')
-        .map((spec) =>
-          toComponentDeclaration(
-            libPath,
-            pathPrefix,
-            spec as ComponentFunctionSpecification,
-            discovery,
-          ),
-        ),
+      componentDeclarations,
+      componentTypeNamespaces,
       subContexts,
     }),
   );

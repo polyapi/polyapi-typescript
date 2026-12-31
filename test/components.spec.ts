@@ -745,6 +745,10 @@ describe('component sdk types', () => {
         'export type Card = { title: string };',
         'export declare const renderCard: (card: Card) => string;',
       ].join('\n');
+      const genericDts = [
+        'export type SelectProps<T extends string = string> = { value: T; options: T[] };',
+        'export declare const Select: <T extends string>(props: SelectProps<T>) => null;',
+      ].join('\n');
 
       const componentSpec = (polyPath: string, typeDeclarations: string) =>
         ({
@@ -757,6 +761,7 @@ describe('component sdk types', () => {
         componentSpec('myapp.DemoThemeContext', themeDts),
         componentSpec('myapp.polySession', sessionDts),
         componentSpec('myapp.Card', typeOnlyNameDts),
+        componentSpec('myapp.Select', genericDts),
       ]);
 
       const context = fs.readFileSync(path.join(libPath, 'myapp.d.ts'), 'utf8');
@@ -771,6 +776,13 @@ describe('component sdk types', () => {
         "Card: typeof import('./components/myapp.Card');",
       );
       expect(context).not.toContain('Card).Card');
+      expect(context).toContain('namespace myapp {');
+      expect(context).toContain(
+        "export type ThemeMode = import('./components/myapp.DemoThemeContext').ThemeMode;",
+      );
+      expect(context).toContain(
+        "export type SelectProps<T extends string = string> = import('./components/myapp.Select').SelectProps<T>;",
+      );
 
       const writtenSession = fs.readFileSync(
         path.join(libPath, 'components', 'myapp.polySession.d.ts'),
