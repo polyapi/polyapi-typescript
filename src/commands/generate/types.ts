@@ -37,6 +37,7 @@ import {
   countLinkableFunctions,
   LocalLinkStats,
   LocalSourceDiscovery,
+  planComponentModuleNavigation,
   planLocalSourceNavigation,
 } from './localSources';
 
@@ -749,6 +750,7 @@ const toComponentDeclaration = (
   libPath: string,
   pathPrefix: string,
   specification: ComponentFunctionSpecification,
+  discovery?: LocalSourceDiscovery,
 ) => {
   const name = specification.name.split('.').pop();
   const dts = specification.typeDeclarations?.trim();
@@ -758,8 +760,24 @@ const toComponentDeclaration = (
 
   const componentsDir = `${libPath}/components`;
   fs.mkdirSync(componentsDir, { recursive: true });
-  const rewritten = rewritePolyApiSpecifiers(dts);
-  fs.writeFileSync(`${componentsDir}/${specification.contextName}.d.ts`, `${rewritten}\n`);
+  const moduleDtsPath = `${componentsDir}/${specification.contextName}.d.ts`;
+  let rewritten = `${rewritePolyApiSpecifiers(dts)}\n`;
+  if (discovery) {
+    try {
+      const plan = planComponentModuleNavigation({
+        dtsText: rewritten,
+        dtsPath: moduleDtsPath,
+        spec: specification,
+        index: discovery.index,
+        repoRoot: discovery.repoRoot,
+      });
+      if (plan.map) fs.writeFileSync(plan.map.path, plan.map.text);
+      rewritten = plan.dtsText;
+    } catch {
+      // Source map generation must not fail declaration generation.
+    }
+  }
+  fs.writeFileSync(moduleDtsPath, rewritten);
 
   const moduleRef = `import("./components/${specification.contextName}")`;
   if (hasMatchingValueExport(rewritten, name)) {
@@ -892,6 +910,7 @@ const generateTSContextDeclarationFile = async (
             libPath,
             pathPrefix,
             spec as ComponentFunctionSpecification,
+            discovery,
           ),
         ),
       subContexts,
