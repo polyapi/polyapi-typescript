@@ -1,4 +1,4 @@
-### Unreleased
+### 0.28.11
 
 - Canopy v2 applications can now use npm packages from components. `poly application add` walks the components reachable from the application's `--root` routes, builds a code-split ESM bundle for the third-party packages their compiled `code` imports, uploads each file under `/thirdPartyBundles/{app}-{env}/{fileName}` via presigned S3 URLs, and saves the specifier-to-filename map in `config.thirdPartyImports`.
 - Third-party packages keep their standard bare ESM specifiers in compiled components (mapped at runtime via the import map in `canopy-spa`). The old "Only poly vendor libraries can be imported" error is removed.
@@ -7,6 +7,10 @@
 - CommonJS named exports are extracted statically from the module source (without executing third-party package code via `require()` during bundling).
 - `poly application add` validates and builds the third-party bundle before creating a new application, and fails instead of silently dropping the bundle when the server cannot accept it. On update, the application is not changed. On create, if S3 is unconfigured/unsupported after creation, the error asks you to re-run the publish. Applications whose components need no third-party packages publish as before.
 - Bundling errors from Node-only modules now include a hint to use a browser-compatible package or a Poly server function.
+
+### 0.28.10
+
+- Just testing new deploy pipeline.
 
 ### 0.28.9
 
@@ -18,13 +22,6 @@
 - Removing the application refresh after component publish, so a key without application permission can still publish components.
 - Removing the unused `ts-node` dependency.
 
-### 0.28.7
-
-- Updating base queue library to pull in fix for delay when getting lock status
-- Fixing shutdown errors in workers that have loaded the SDK without using queues or locks.
-- Adding `executionMode` and `continuousInvocation` to `PolyServerFunction` configuration for `poly sync` and `--execution-mode` and `--continuous-invocation` flags for `poly function add --server`.
-- Disabling automatic retries and redirects for generated SDK calls to continuous server functions with invocation enabled to avoid replaying requests.
-
 ### 0.28.8
 
 - Fixing bug with acquiring locks.
@@ -32,7 +29,7 @@
 
 ### 0.28.7
 
-- Updating base queue library to pull in fix for delay when getting lock status.
+- Updating base queue library to pull in fix for delay when getting lock status
 - Fixing shutdown errors in workers that have loaded the SDK without using queues or locks.
 - Adding `executionMode` and `continuousInvocation` to `PolyServerFunction` configuration for `poly sync` and `--execution-mode` and `--continuous-invocation` flags for `poly function add --server`.
 - Disabling automatic retries and redirects for generated SDK calls to continuous server functions with invocation enabled to avoid replaying requests.
