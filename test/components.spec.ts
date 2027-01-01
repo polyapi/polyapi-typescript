@@ -23,7 +23,7 @@ import {
 } from '../src/component/instanceVendor';
 import {
   componentIdFromSpecs,
-  unsupportedPackageError,
+  publishComponents,
 } from '../src/component/publish';
 
 const writePackage = (
@@ -212,10 +212,10 @@ export const App = () => {
     });
     expect(root.sourceCode).toContain("from 'polyapi'");
     expect(extraPackages(root.npmSpecifiers)).toEqual([]);
-    expect(root.code).toContain('poly:vendor');
+    expect(root.code).not.toContain('poly:vendor');
     expect(root.code).toContain('poly:myapp.Button');
     expect(root.code).not.toContain('poly:app-vendor');
-    expect(root.code).not.toMatch(npmImportPattern('react'));
+    expect(root.code).toMatch(npmImportPattern('react'));
     expect(root.code).not.toMatch(npmImportPattern('polyapi'));
     expect(findBareNpmSpecifiersInCode(root.code)).toEqual([]);
   });
@@ -359,7 +359,7 @@ export const App = () => <poly.missing.Thing />;
     );
   });
 
-  test('a react-only file rewrites react to poly:vendor', async () => {
+  test('a react-only file keeps standard bare react imports without poly:vendor', async () => {
     writeComponents({
       'src/App.tsx': `import React from 'react';
 export const App = () => <div>hello</div>;
@@ -368,14 +368,15 @@ export const App = () => <div>hello</div>;
 
     const root = await compileFile('src/App.tsx');
 
-    expect(root.code).toContain('poly:vendor');
+    expect(root.code).not.toContain('poly:vendor');
     expect(root.code).not.toContain('poly:app-vendor');
-    expect(root.code).not.toMatch(npmImportPattern('react'));
+    expect(root.code).toMatch(npmImportPattern('react/jsx-runtime'));
     expect(root.internalDependencies).toBeNull();
     expect(extraPackages(root.npmSpecifiers)).toEqual([]);
+    expect(findBareNpmSpecifiersInCode(root.code)).toEqual([]);
   });
 
-  test('reports a third-party package from the compiled specifiers', async () => {
+  test('keeps third-party package imports and react imports as bare ESM specifiers', async () => {
     writeComponents({
       'src/App.tsx': `import React from 'react';
 import _ from 'lodash';
@@ -386,15 +387,56 @@ export const App = () => <div>{_.toUpper('hello')}</div>;
     const compiled = await compileFile('src/App.tsx');
     const extra = extraPackages(compiled.npmSpecifiers);
 
-    expect(compiled.code).not.toContain('poly:app-vendor');
-
     expect(extra).toEqual(['lodash']);
-    expect(unsupportedPackageError(extra)).toBe(
-      'Unsupported package lodash. Only poly vendor libraries can be imported.',
-    );
+    expect(compiled.code).not.toContain('poly:vendor');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(compiled.code).not.toContain('poly:app-vendor');
+    expect(compiled.code).toMatch(npmImportPattern('lodash'));
+    expect(compiled.code).toMatch(npmImportPattern('react/jsx-runtime'));
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual(['lodash']);
   });
 
-  test('reports unused npm imports that esbuild would tree-shake', async () => {
+  test('publishes a component with bare third-party imports without failing on extraVendorSpecifiers', async () => {
+    writeComponents({
+      'src/App.tsx': `import React from 'react';
+import _ from 'lodash';
+export const App = () => <div>{_.toUpper('hello')}</div>;
+`,
+    });
+    jest.spyOn(api, 'getPolyVendor').mockResolvedValue({
+      hash: 'vendor-hash',
+      url: '/functions/vendor',
+      packages: {
+        react: '18.3.1',
+        'react-dom': '18.3.1',
+        'react/jsx-runtime': '18.3.1',
+      },
+    });
+    const save = jest
+      .spyOn(api, 'createOrUpdateComponentFunction')
+      .mockResolvedValue({
+        id: 'comp-1',
+        name: 'App',
+        context: 'myapp',
+      } as any);
+
+    const published = await publishComponents({
+      context: 'myapp',
+      name: 'App',
+      file: 'src/App.tsx',
+      projectRoot: tmp,
+      npmResolveDir,
+    });
+
+    expect(published.components).toHaveLength(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    const body = save.mock.calls[0][0];
+    expect(body.code).not.toContain('poly:vendor');
+    expect(body.code).not.toContain('poly:third-party');
+    expect(body.code).toMatch(npmImportPattern('lodash'));
+  });
+
+  test('tracks unused npm imports that esbuild tree-shakes without leaving bare imports', async () => {
     writeComponents({
       'src/Button.tsx': `import React from 'react';
 import _ from 'lodash';
@@ -410,9 +452,92 @@ export const Button = ({ label }: { label: string }) => {
     const extra = extraPackages(compiled.npmSpecifiers);
 
     expect(extra).toEqual(['lodash', 'chalk']);
-    expect(unsupportedPackageError(extra)).toBe(
-      'Unsupported packages chalk, lodash. Only poly vendor libraries can be imported.',
-    );
+    expect(compiled.code).not.toContain('poly:vendor');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual([]);
+  });
+
+  test('rejects unsupported react and react-dom subpaths in static, export-from, and dynamic imports', async () => {
+    for (const [label, source, badSpec] of [
+      [
+        'static import',
+        `import { renderToString } from 'react-dom/server.node';\nexport const App = () => renderToString(null);\n`,
+        'react-dom/server.node',
+      ],
+      [
+        'export-from',
+        `export { act } from 'react-dom/test-utils';\n`,
+        'react-dom/test-utils',
+      ],
+      [
+        'dynamic import',
+        `export const load = () => import('react-dom/profiling');\n`,
+        'react-dom/profiling',
+      ],
+      [
+        'react/package.json',
+        `import pkg from 'react/package.json';\nexport const App = () => pkg;\n`,
+        'react/package.json',
+      ],
+      [
+        'react/jsx-dev-runtime',
+        `import { jsxDEV } from 'react/jsx-dev-runtime';\nexport const App = () => jsxDEV;\n`,
+        'react/jsx-dev-runtime',
+      ],
+    ] as const) {
+      writeComponents({ 'src/BadReact.tsx': source });
+      await expect(compileFile('src/BadReact.tsx')).rejects.toThrow(
+        new RegExp(
+          `${badSpec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*react-dom/server\\.browser`,
+        ),
+      );
+      expect(label).toBeTruthy();
+    }
+  });
+
+  test('keeps all supported react and react-dom subpaths as bare imports', async () => {
+    writeComponents({
+      'src/react-dom-subpaths.d.ts': [
+        'declare module "react-dom/client" { export const createRoot: unknown; }',
+        'declare module "react-dom/server" { export const renderToString: unknown; }',
+        'declare module "react-dom/server.browser" { export const renderToReadableStream: unknown; }',
+      ].join('\n'),
+      'src/AllReact.tsx': [
+        '/// <reference path="./react-dom-subpaths.d.ts" />',
+        'import React from "react";',
+        'import { jsx } from "react/jsx-runtime";',
+        'import ReactDOM from "react-dom";',
+        'import { createRoot } from "react-dom/client";',
+        'import { renderToString } from "react-dom/server";',
+        'import { renderToReadableStream } from "react-dom/server.browser";',
+        'export const all = [React, jsx, ReactDOM, createRoot, renderToString, renderToReadableStream];',
+      ].join('\n'),
+    });
+
+    const compiled = await compileFile('src/AllReact.tsx');
+    expect(compiled.code).not.toContain('poly:vendor');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(compiled.code).toMatch(npmImportPattern('react'));
+    expect(compiled.code).toMatch(npmImportPattern('react/jsx-runtime'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom/client'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom/server'));
+    expect(compiled.code).toMatch(npmImportPattern('react-dom/server.browser'));
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual([]);
+  });
+
+  test('allows side-effect-only third-party imports as bare imports', async () => {
+    writeComponents({
+      'src/SideEffect.tsx': `import React from 'react';
+import 'lodash';
+export const App = () => <div>hello</div>;
+`,
+    });
+
+    const compiled = await compileFile('src/SideEffect.tsx');
+    expect(compiled.code).not.toContain('poly:third-party');
+    expect(compiled.code).toMatch(/import\s+["']lodash["']/);
+    expect(findBareNpmSpecifiersInCode(compiled.code)).toEqual(['lodash']);
   });
 
   test('undeclared identifier fails typecheck', async () => {

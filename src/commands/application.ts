@@ -53,6 +53,7 @@ export const addApplicationCommand = async (
           ? parseApplicationRoots(options.roots)
           : undefined,
         publicAccess: options.publicAccess,
+        projectRoot: process.cwd(),
       },
       (updating) => {
         shell.echo(

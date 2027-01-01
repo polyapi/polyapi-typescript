@@ -26,6 +26,8 @@ import {
   SnippetDetailsDto,
   Specification,
   SpecificationInputDto,
+  ThirdPartyBundleUploadFileInput,
+  ThirdPartyBundleUploadUrlResponseDto,
   TosDto,
   WebhookHandleBasicDto,
   WebhookHandleDescriptionGenerationDto,
@@ -260,6 +262,20 @@ export const getPolyVendor = async (): Promise<PolyVendorDto> => {
   }
 };
 
+export const getComponentFunctionById = async (id: string) => {
+  return (
+    await http.get<ComponentFunctionDetailsDto>(
+      `${getApiBaseURL()}/functions/component/${encodeURIComponent(id)}`,
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          ...getApiHeaders(),
+        },
+      },
+    )
+  ).data;
+};
+
 export const createOrUpdateComponentFunction = async (
   data: CreateComponentFunctionDto,
 ) => {
@@ -371,6 +387,96 @@ export const updateApplication = async (
       },
     )
   ).data;
+};
+
+export const S3_NOT_CONFIGURED_ERROR = 'S3 is not configured';
+
+const getExecutionIdHeader = (
+  headers?: Record<string, unknown>,
+): string | undefined => {
+  if (!headers) return undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (
+      key.toLowerCase() === 'x-poly-execution-id' &&
+      typeof value === 'string' &&
+      value.trim()
+    ) {
+      return value.trim();
+    }
+  }
+  return undefined;
+};
+
+const withExecutionId = (message: string, executionId?: string): string =>
+  executionId ? `${message} (executionId: ${executionId})` : message;
+
+export const mintThirdPartyBundleUploadUrl = async (
+  applicationId: string,
+  files: ThirdPartyBundleUploadFileInput[],
+): Promise<ThirdPartyBundleUploadUrlResponseDto> => {
+  try {
+    return (
+      await http.post<ThirdPartyBundleUploadUrlResponseDto>(
+        `${getApiBaseURL()}/applications/${encodeURIComponent(
+          applicationId,
+        )}/third-party-bundle/upload-url`,
+        { files },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            ...getApiHeaders(),
+          },
+        },
+      )
+    ).data;
+  } catch (error) {
+    if (isAxiosError(error) && error.response) {
+      const executionId = getExecutionIdHeader(
+        error.response.headers as Record<string, unknown> | undefined,
+      );
+      if (error.response.status === 503) {
+        const serverMessage = (
+          error.response.data as { message?: unknown } | undefined
+        )?.message;
+        const text = Array.isArray(serverMessage)
+          ? serverMessage.join(', ')
+          : typeof serverMessage === 'string'
+          ? serverMessage
+          : '';
+        if (text.toLowerCase().includes(S3_NOT_CONFIGURED_ERROR.toLowerCase())) {
+          throw new Error(withExecutionId(S3_NOT_CONFIGURED_ERROR, executionId));
+        }
+        if (text) {
+          throw new Error(withExecutionId(text, executionId));
+        }
+      }
+      if (executionId) {
+        error.message = withExecutionId(error.message, executionId);
+      }
+    }
+    throw error;
+  }
+};
+
+export const uploadThirdPartyBundle = async (
+  uploadUrl: string,
+  bytes: Buffer,
+  headers?: Record<string, string>,
+  method = 'PUT',
+): Promise<void> => {
+  const cleanHeaders: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (key.toLowerCase() === 'authorization') continue;
+    cleanHeaders[key] = value;
+  }
+  await http.request({
+    url: uploadUrl,
+    method: method.toUpperCase(),
+    body: bytes,
+    headers: cleanHeaders,
+    skipGeneratedAuth: true,
+    retry: false,
+  });
 };
 
 export const deleteClientFunction = async (id: string) => {

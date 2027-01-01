@@ -175,7 +175,7 @@ jobs:
           IMAGE="ghcr.io/polyapi/polyapi-ts-${{ steps.resolve-version.outputs.polyapi_version }}-base:latest"
           func build --image "$IMAGE" --push=false -p "$FUNC_DIR" --verbose
 
-      - name: Fix node_modules ownership and push image
+      - name: Fix node_modules ownership
         if: steps.check-image.outputs.image_exists != 'true' || github.event.inputs.force_build == 'true'
         run: |
           set -euo pipefail
@@ -186,7 +186,13 @@ jobs:
           RUN if [ -d /layers/paketo-buildpacks_npm-install/launch-modules/node_modules ]; then chown -R 1001:1001 /layers/paketo-buildpacks_npm-install/launch-modules/node_modules; fi
           USER 1001
           EOF
-          docker push "$IMAGE"
+
+      # Every version is a new GHCR package, so the first push can be denied intermittently
+      - name: Push image
+        if: steps.check-image.outputs.image_exists != 'true' || github.event.inputs.force_build == 'true'
+        uses: ./.github/actions/docker-push-with-retry
+        with:
+          image: ghcr.io/polyapi/polyapi-ts-${{ steps.resolve-version.outputs.polyapi_version }}-base:latest
 
       - name: Verify pushed image
         if: steps.check-image.outputs.image_exists != 'true' || github.event.inputs.force_build == 'true'
