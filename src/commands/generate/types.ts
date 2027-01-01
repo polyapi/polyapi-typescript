@@ -33,6 +33,7 @@ import {
   toCamelCase
 } from '../../utils';
 import { getVariableValueTypeDeclarations } from './variTypes';
+import { appendInferredPropsType } from '../../component/compile';
 import {
   countLinkableFunctions,
   LocalLinkStats,
@@ -817,7 +818,10 @@ const toComponentDeclaration = (
   const componentsDir = `${libPath}/components`;
   fs.mkdirSync(componentsDir, { recursive: true });
   const moduleDtsPath = `${componentsDir}/${specification.contextName}.d.ts`;
-  let rewritten = `${rewritePolyApiSpecifiers(dts)}\n`;
+  let rewritten = appendInferredPropsType(
+    `${rewritePolyApiSpecifiers(dts)}\n`,
+    name,
+  );
   if (discovery) {
     try {
       const plan = planComponentModuleNavigation({

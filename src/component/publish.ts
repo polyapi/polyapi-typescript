@@ -95,6 +95,7 @@ export const publishComponents = async (
   const compiled = await compileComponentFile(absFile, {
     projectRoot,
     npmResolveDir,
+    componentName: options.name,
   });
   const commandVisibility = normalizeVisibility(options.visibility);
 

@@ -180,6 +180,7 @@ export const findBareNpmSpecifiersInCode = (code: string): string[] => {
 export type CompileComponentOptions = {
   projectRoot: string;
   npmResolveDir?: string;
+  componentName?: string;
 };
 
 const toLibFileName = (lib: string) => {
@@ -338,9 +339,154 @@ export const typecheckComponentFile = (
   throw new Error(`TypeScript compile failed:\n${formatted.trim()}`);
 };
 
+const REACT_COMPONENT_TYPE_REFS = new Set([
+  'FC',
+  'FunctionComponent',
+  'VFC',
+  'VoidFunctionComponent',
+  'ComponentType',
+  'NamedExoticComponent',
+]);
+
+const hasExportKeyword = (node: ts.Node) =>
+  ts.canHaveModifiers(node) &&
+  !!ts
+    .getModifiers(node)
+    ?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+
+const hasExportedTypeNamed = (
+  sourceFile: ts.SourceFile,
+  typeName: string,
+): boolean => {
+  for (const stmt of sourceFile.statements) {
+    if (
+      (ts.isTypeAliasDeclaration(stmt) ||
+        ts.isInterfaceDeclaration(stmt) ||
+        ts.isEnumDeclaration(stmt)) &&
+      hasExportKeyword(stmt) &&
+      stmt.name?.text === typeName
+    ) {
+      return true;
+    }
+    if (
+      ts.isExportDeclaration(stmt) &&
+      stmt.exportClause &&
+      ts.isNamedExports(stmt.exportClause) &&
+      stmt.exportClause.elements.some(
+        (element) =>
+          (stmt.isTypeOnly || element.isTypeOnly) &&
+          element.name.text === typeName,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const rightMostTypeName = (name: ts.EntityName): string =>
+  ts.isIdentifier(name) ? name.text : name.right.text;
+
+const isJsxReturnType = (typeNode: ts.TypeNode | undefined): boolean => {
+  if (!typeNode) return false;
+  const text = typeNode.getText();
+  return /\b(?:JSX\.Element|ReactElement|ReactNode)\b/.test(text);
+};
+
+const isPropsLikeTypeNode = (typeNode: ts.TypeNode | undefined): boolean => {
+  if (!typeNode) return false;
+  let current = typeNode;
+  while (ts.isParenthesizedTypeNode(current)) {
+    current = current.type;
+  }
+  if (
+    ts.isTypeLiteralNode(current) ||
+    ts.isTypeReferenceNode(current) ||
+    ts.isIntersectionTypeNode(current) ||
+    ts.isMappedTypeNode(current)
+  ) {
+    return true;
+  }
+  if (ts.isUnionTypeNode(current)) {
+    return current.types.some((member) => isPropsLikeTypeNode(member));
+  }
+  return false;
+};
+
+const shouldInferPropsType = (
+  sourceFile: ts.SourceFile,
+  componentName: string,
+): boolean => {
+  const isHookName = /^use[A-Z]/.test(componentName);
+  for (const stmt of sourceFile.statements) {
+    if (!hasExportKeyword(stmt)) continue;
+
+    if (
+      ts.isFunctionDeclaration(stmt) &&
+      stmt.name?.text === componentName &&
+      stmt.parameters.length >= 1
+    ) {
+      if (isHookName && !isJsxReturnType(stmt.type)) return false;
+      return (
+        isPropsLikeTypeNode(stmt.parameters[0].type) ||
+        isJsxReturnType(stmt.type)
+      );
+    }
+
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (
+          !ts.isIdentifier(decl.name) ||
+          decl.name.text !== componentName ||
+          !decl.type
+        ) {
+          continue;
+        }
+        if (ts.isFunctionTypeNode(decl.type)) {
+          if (decl.type.parameters.length < 1) return false;
+          if (isHookName && !isJsxReturnType(decl.type.type)) return false;
+          return (
+            isPropsLikeTypeNode(decl.type.parameters[0].type) ||
+            isJsxReturnType(decl.type.type)
+          );
+        }
+        if (
+          !isHookName &&
+          ts.isTypeReferenceNode(decl.type) &&
+          REACT_COMPONENT_TYPE_REFS.has(rightMostTypeName(decl.type.typeName))
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+};
+
+export const appendInferredPropsType = (
+  dts: string,
+  componentName?: string,
+): string => {
+  const name = componentName?.trim();
+  if (!name) return dts;
+  const propsName = `${name}Props`;
+  const sourceFile = ts.createSourceFile(
+    'component.d.ts',
+    dts,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  if (hasExportedTypeNamed(sourceFile, propsName)) return dts;
+  if (!shouldInferPropsType(sourceFile, name)) return dts;
+
+  const base = dts.endsWith('\n') ? dts : `${dts}\n`;
+  return `${base}export type ${propsName} = Parameters<typeof ${name}>[0];\n`;
+};
+
 export const emitComponentDeclaration = (
   filePath: string,
-  options: { projectRoot: string; npmResolveDir?: string },
+  options: CompileComponentOptions,
 ): string | null => {
   const program = createComponentProgram(filePath, options, {
     noEmit: false,
@@ -370,7 +516,8 @@ export const emitComponentDeclaration = (
     return null;
   }
   const trimmed = emitted.trimEnd();
-  return trimmed ? `${trimmed}\n` : null;
+  if (!trimmed) return null;
+  return appendInferredPropsType(`${trimmed}\n`, options.componentName);
 };
 
 export const compileComponentFile = async (
@@ -393,6 +540,7 @@ export const compileComponentFile = async (
   const typeDeclarations = emitComponentDeclaration(absFile, {
     projectRoot: options.projectRoot,
     npmResolveDir: options.npmResolveDir,
+    componentName: options.componentName,
   });
   const resolvedPoly = await resolvePolyComponentImports(sourceCode, absFile);
   const npmSpecifiers = new Set<string>(sourceNpmSpecifiers);
