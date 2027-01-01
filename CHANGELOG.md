@@ -1,9 +1,6 @@
-### 0.28.12
-
-- Adding `subprocess` execution mode for server functions through `polyConfig` and `poly function add --server --execution-mode subprocess`.
-
 ### 0.28.11
 
+- Adding `subprocess` execution mode for server functions through `polyConfig` and `poly function add --server --execution-mode subprocess`.
 - Canopy v2 applications can now use npm packages from components. `poly application add` walks the components reachable from the application's `--root` routes, builds a code-split ESM bundle for the third-party packages their compiled `code` imports, uploads each file under `/thirdPartyBundles/{app}-{env}/{fileName}` via presigned S3 URLs, and saves the specifier-to-filename map in `config.thirdPartyImports`.
 - Third-party packages keep their standard bare ESM specifiers in compiled components (mapped at runtime via the import map in `canopy-spa`). The old "Only poly vendor libraries can be imported" error is removed.
 - React imports in components and third-party packages stay standard bare imports (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `react-dom/server`, `react-dom/server.browser`) instead of being rewritten to `poly:vendor`. Other `react` or `react-dom` subpaths, such as `react/jsx-dev-runtime` or `react-dom/server.node`, fail compilation and name the supported specifiers.
