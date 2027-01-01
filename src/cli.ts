@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+/* global require, module */
 /* tslint:disable:no-shadowed-variable */
 import yargs from 'yargs';
+import { hideBin } from 'yargs/helpers';
 import shell from 'shelljs';
 import chalk from 'chalk';
 import { loadConfig } from './config';
@@ -29,7 +31,7 @@ const checkPolyConfig = (polyPath: string) => {
   return true;
 };
 
-void yargs
+export const createCli = (args: string[]) => yargs(args)
   .usage('$0 <cmd> [args]')
   .middleware(async (argv) => {
     // Ignore if not using positional arguments
@@ -282,7 +284,7 @@ void yargs
           .option('execution-mode', {
             describe: 'Server function execution mode',
             type: 'string',
-            choices: ['request', 'continuous'] as const,
+            choices: ['request', 'subprocess', 'continuous'] as const,
             requiresArg: true,
           })
           .option('continuous-invocation', {
@@ -726,4 +728,6 @@ void yargs
   // Use strict parsing so unrecognized commands or options will raise an error rather than fail silently
   .strict(true)
   .showHelpOnFail(true, 'Specify --help for available commands and options.')
-  .help(true).argv;
+  .help(true);
+
+if (require.main === module) void createCli(hideBin(process.argv)).argv;

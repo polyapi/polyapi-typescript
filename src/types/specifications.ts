@@ -118,7 +118,7 @@ export interface ServerFunctionSpecification extends ISpecification {
   function: FunctionSpecification;
   requirements: string[];
   serverSideAsync: boolean;
-  executionMode?: 'request' | 'continuous';
+  executionMode?: 'request' | 'subprocess' | 'continuous';
   continuousInvocation?: boolean;
 }
 

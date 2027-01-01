@@ -165,6 +165,7 @@ describe('generated server function retries', () => {
   test.each([
     {},
     { executionMode: 'request' as const, continuousInvocation: false },
+    { executionMode: 'subprocess' as const },
     { executionMode: 'continuous' as const, continuousInvocation: false },
     { executionMode: 'continuous' as const },
     { executionMode: 'request' as const, continuousInvocation: true },
