@@ -26,6 +26,7 @@ export const addOrUpdateComponentFunction = async (
   name: string,
   file: string,
   visibility?: string,
+  skipGenerate?: boolean,
 ) => {
   loadConfig(polyPath);
 
@@ -43,6 +44,14 @@ export const addOrUpdateComponentFunction = async (
         ? `${result.context}.${result.name}`
         : result.name;
       shell.echo(`Component ${polyPathName} ID: ${result.id}`);
+    }
+
+    if (skipGenerate) {
+      shell.echo('Flag --skip-generate received. Skipping generate step.');
+    } else {
+      for (const result of published.components) {
+        await generateSingleCustomFunction(polyPath, result.id, true);
+      }
     }
   } catch (e) {
     shell.echo(chalk.redBright('ERROR\n'));

@@ -5,6 +5,7 @@ import path from 'path';
 import * as api from '../src/api';
 import { generateFunctionsTSDeclarationFile } from '../src/commands/generate/types';
 import {
+  appendInferredPropsType,
   compileComponentFile,
   findBareNpmSpecifiersInCode,
   readPackageVersion,
@@ -434,6 +435,7 @@ export const App = () => <div>{_.toUpper('hello')}</div>;
     expect(body.code).not.toContain('poly:vendor');
     expect(body.code).not.toContain('poly:third-party');
     expect(body.code).toMatch(npmImportPattern('lodash'));
+    expect(body.typeDeclarations).toContain('export declare const App:');
   });
 
   test('tracks unused npm imports that esbuild tree-shakes without leaving bare imports', async () => {
@@ -711,5 +713,156 @@ describe('component sdk types', () => {
       jest.restoreAllMocks();
       fs.rmSync(libPath, { recursive: true, force: true });
     }
+  });
+
+  test('writes component .d.ts files, intersects matching value exports, and handles module-only exports', async () => {
+    const libPath = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'poly-component-types-'),
+    );
+    jest
+      .spyOn(utils, 'loadTemplate')
+      .mockImplementation((fileName: string) =>
+        fs.readFileSync(
+          path.join(process.cwd(), 'templates', fileName),
+          'utf8',
+        ),
+      );
+    try {
+      const buttonDts = [
+        "import React from 'react';",
+        'export declare const Button: ({ label }: { label: string }) => React.JSX.Element;',
+      ].join('\n');
+      const themeDts = [
+        "import React from 'react';",
+        "export type ThemeMode = 'mint' | 'amber';",
+        'export declare const DemoThemeProvider: ({ children }: { children: React.ReactNode }) => React.JSX.Element;',
+        'export declare const useDemoTheme: () => { theme: ThemeMode; toggleTheme: () => void };',
+      ].join('\n');
+      const sessionDts = [
+        "import type { schemas } from 'polyapi';",
+        'export declare const getUser: () => Promise<schemas.User | null>;',
+      ].join('\n');
+      const typeOnlyNameDts = [
+        'export type Card = { title: string };',
+        'export declare const renderCard: (card: Card) => string;',
+      ].join('\n');
+      const genericDts = [
+        'export type SelectProps<T extends string = string> = { value: T; options: T[] };',
+        'export declare const Select: <T extends string>(props: SelectProps<T>) => null;',
+      ].join('\n');
+
+      const componentSpec = (polyPath: string, typeDeclarations: string) =>
+        ({
+          ...polySpec('componentFunction', polyPath),
+          typeDeclarations,
+        }) as any;
+
+      await generateFunctionsTSDeclarationFile(libPath, [
+        componentSpec('myapp.Button', buttonDts),
+        componentSpec('myapp.DemoThemeContext', themeDts),
+        componentSpec('myapp.polySession', sessionDts),
+        componentSpec('myapp.Card', typeOnlyNameDts),
+        componentSpec('myapp.Select', genericDts),
+      ]);
+
+      const context = fs.readFileSync(path.join(libPath, 'myapp.d.ts'), 'utf8');
+      expect(context).toContain(
+        "Button: typeof import('./components/myapp.Button').Button & typeof import('./components/myapp.Button');",
+      );
+      expect(context).toContain(
+        "DemoThemeContext: typeof import('./components/myapp.DemoThemeContext');",
+      );
+      expect(context).not.toContain('DemoThemeContext).DemoThemeContext');
+      expect(context).toContain(
+        "Card: typeof import('./components/myapp.Card');",
+      );
+      expect(context).not.toContain('Card).Card');
+      expect(context).toContain('namespace myapp {');
+      expect(context).toContain(
+        "export type ThemeMode = import('./components/myapp.DemoThemeContext').ThemeMode;",
+      );
+      expect(context).toContain(
+        "export type SelectProps<T extends string = string> = import('./components/myapp.Select').SelectProps<T>;",
+      );
+
+      const writtenSession = fs.readFileSync(
+        path.join(libPath, 'components', 'myapp.polySession.d.ts'),
+        'utf8',
+      );
+      expect(writtenSession).toContain("from '../index'");
+      expect(writtenSession).not.toContain("from 'polyapi'");
+      expect(context).toContain(
+        "export type ButtonProps = import('./components/myapp.Button').ButtonProps;",
+      );
+      const writtenButton = fs.readFileSync(
+        path.join(libPath, 'components', 'myapp.Button.d.ts'),
+        'utf8',
+      );
+      expect(writtenButton).toContain(
+        'export type ButtonProps = Parameters<typeof Button>[0];',
+      );
+    } finally {
+      jest.restoreAllMocks();
+      fs.rmSync(libPath, { recursive: true, force: true });
+    }
+  });
+
+  test('appendInferredPropsType covers inline props, explicit props, FC, zero-arg, hooks, and module-only files', () => {
+    const inlineButton = [
+      "import React from 'react';",
+      'export declare const Button: ({ label }: { label: string }) => React.JSX.Element;',
+    ].join('\n');
+    expect(appendInferredPropsType(inlineButton, 'Button')).toContain(
+      'export type ButtonProps = Parameters<typeof Button>[0];',
+    );
+
+    const explicitProps = [
+      "import React from 'react';",
+      'export type ButtonProps = { label: string };',
+      'export declare const Button: (props: ButtonProps) => React.JSX.Element;',
+    ].join('\n');
+    const explicitOut = appendInferredPropsType(explicitProps, 'Button');
+    expect(explicitOut).toBe(explicitProps);
+
+    const fcComponent = [
+      "import React from 'react';",
+      'export declare const Badge: React.FC<{ count: number }>;',
+    ].join('\n');
+    expect(appendInferredPropsType(fcComponent, 'Badge')).toContain(
+      'export type BadgeProps = Parameters<typeof Badge>[0];',
+    );
+
+    const zeroArg = [
+      "import React from 'react';",
+      'export declare const ContextHooksDemo: () => React.JSX.Element;',
+    ].join('\n');
+    expect(appendInferredPropsType(zeroArg, 'ContextHooksDemo')).toBe(zeroArg);
+
+    const primitiveHook =
+      'export declare const useCounter: (initialValue?: number) => { count: number };';
+    expect(appendInferredPropsType(primitiveHook, 'useCounter')).toBe(
+      primitiveHook,
+    );
+
+    const optionsHook =
+      'export declare const useFilter: (opts: { query: string }) => string[];';
+    expect(appendInferredPropsType(optionsHook, 'useFilter')).toBe(optionsHook);
+
+    const moduleOnly = [
+      "import React from 'react';",
+      "export type ThemeMode = 'mint' | 'amber';",
+      'export declare const DemoThemeProvider: ({ children }: { children: React.ReactNode }) => React.JSX.Element;',
+    ].join('\n');
+    expect(appendInferredPropsType(moduleOnly, 'DemoThemeContext')).toBe(
+      moduleOnly,
+    );
+
+    const fnDecl = [
+      "import React from 'react';",
+      'export declare function Card(props: { title: string }): React.JSX.Element;',
+    ].join('\n');
+    expect(appendInferredPropsType(fnDecl, 'Card')).toContain(
+      'export type CardProps = Parameters<typeof Card>[0];',
+    );
   });
 });

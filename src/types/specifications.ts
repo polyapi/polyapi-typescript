@@ -197,6 +197,7 @@ export interface LockSpecification extends ISpecification {
 
 export interface ComponentFunctionSpecification extends ISpecification {
   type: 'componentFunction';
+  typeDeclarations?: string | null;
   internalDependencies?: PolyInternalDependencies | null;
 }
 

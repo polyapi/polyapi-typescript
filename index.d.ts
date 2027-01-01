@@ -24,6 +24,8 @@ export type PolyServerFunction = PolyFunction & {
 
 export type PolyClientFunction = PolyFunction;
 
+export type PolyComponentFunction = PolyFunction;
+
 export type PolyWebhook = PolyDeployable<
   {
     environmentId?: string;

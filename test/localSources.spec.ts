@@ -8,6 +8,7 @@ import {
   discoverLocalSources,
   localSourceScanFromConfig,
   parseLocalSourceFile,
+  planComponentModuleNavigation,
   planLocalSourceNavigation,
   selectLocalSource,
   toRepoRelativePath,
@@ -34,6 +35,88 @@ export const polyConfig: PolyServerFunction = {
 };
 
 const tempRoot = () => fs.mkdtempSync(path.join(os.tmpdir(), 'poly-local-sources-'));
+
+describe('component local sources', () => {
+  test('indexes component functions from --type component, --component, and PolyComponentFunction', () => {
+    const root = tempRoot();
+    const byTypeFlag = parseLocalSourceFile(
+      path.join(root, 'Button.tsx'),
+      '// poly function add Button Button.tsx --context myapp --type component\nexport const Button = () => null;\n',
+      root,
+    );
+    const byComponentFlag = parseLocalSourceFile(
+      path.join(root, 'Card.tsx'),
+      '// poly function add Card Card.tsx --context myapp --component\nexport const Card = () => null;\n',
+      root,
+    );
+    const byConfig = parseLocalSourceFile(
+      path.join(root, 'Theme.tsx'),
+      "export const Theme = () => null;\nexport const polyConfig: PolyComponentFunction = { context: 'myapp', name: 'Theme' };\n",
+      root,
+    );
+
+    expect(byTypeFlag[0]).toMatchObject({ key: 'myapp.Button', kind: 'component-function' });
+    expect(byComponentFlag[0]).toMatchObject({ key: 'myapp.Card', kind: 'component-function' });
+    expect(byConfig[0]).toMatchObject({ key: 'myapp.Theme', kind: 'component-function' });
+    expect(selectLocalSource(byTypeFlag, { id: 'comp-1', type: 'componentFunction' })).toBe(byTypeFlag[0]);
+    expect(selectLocalSource(byTypeFlag, { id: 'comp-1', type: 'customFunction' })).toBeUndefined();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('links component property signatures and module export declarations', () => {
+    const root = tempRoot();
+    const themeFile = path.join(root, 'DemoThemeContext.tsx');
+    const themeSource = [
+      '// poly function add DemoThemeContext DemoThemeContext.tsx --context myapp --type component',
+      "export type ThemeMode = 'mint' | 'amber';",
+      'export const DemoThemeProvider = () => null;',
+      'export const useDemoTheme = () => ({ theme: "mint" as ThemeMode });',
+    ].join('\n');
+    fs.writeFileSync(themeFile, themeSource);
+
+    const entries = parseLocalSourceFile(themeFile, themeSource, root);
+    const index: LocalSourceIndex = new Map([['myapp.DemoThemeContext', entries]]);
+    const contextDts = [
+      "import poly = require('./index');",
+      "declare module './index' {",
+      '  interface Myapp {',
+      "    DemoThemeContext: typeof import('./components/myapp.DemoThemeContext');",
+      '  }',
+      '}',
+    ].join('\n');
+    const contextPlan = planLocalSourceNavigation({
+      dtsText: contextDts,
+      dtsPath: path.join(root, 'node_modules', '.poly', 'lib', 'myapp.d.ts'),
+      specifications: [{ id: 'c1', type: 'componentFunction', context: 'myapp', name: 'DemoThemeContext' }],
+      index,
+      repoRoot: root,
+    });
+
+    expect(contextPlan.linked).toBe(1);
+    expect(contextPlan.dtsText).toContain('//# sourceMappingURL=myapp.d.ts.map');
+    expect(contextPlan.map).toBeDefined();
+
+    const moduleDts = [
+      "export type ThemeMode = 'mint' | 'amber';",
+      'export declare const DemoThemeProvider: () => null;',
+      'export declare const useDemoTheme: () => { theme: ThemeMode };',
+    ].join('\n');
+    const modulePlan = planComponentModuleNavigation({
+      dtsText: moduleDts,
+      dtsPath: path.join(root, 'node_modules', '.poly', 'lib', 'components', 'myapp.DemoThemeContext.d.ts'),
+      spec: { id: 'c1', type: 'componentFunction', context: 'myapp', name: 'DemoThemeContext' },
+      index,
+      repoRoot: root,
+    });
+
+    expect(modulePlan.linked).toBe(3);
+    expect(modulePlan.dtsText).toContain('//# sourceMappingURL=myapp.DemoThemeContext.d.ts.map');
+    const parsedMap = JSON.parse(modulePlan.map!.text);
+    expect(parsedMap.sources).toEqual(['DemoThemeContext.tsx']);
+    expect(parsedMap.sourceRoot).toBe('../../../../');
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
 
 describe('local source index', () => {
   test('polyConfig hit records a repo-relative server function', () => {

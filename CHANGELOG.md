@@ -1,3 +1,11 @@
+### 0.28.12
+
+- Component functions now emit TypeScript declaration files (`typeDeclarations`) during `poly function add --component` / `--type component` and send them to the server. `poly generate` writes them to `components/<contextName>.d.ts` (rewriting `polyapi` module specifiers to `../index`), types component entries with full prop/return types (intersecting matching value exports with the module type so both `<poly.myapp.Button />` and `poly.myapp.useCounter.useCounter()` work), and falls back to `any` when declarations are absent.
+- When a component function does not already export `<ComponentName>Props`, `poly function add --component` / `--type component` and `poly generate` automatically append `export type <ComponentName>Props = Parameters<typeof <ComponentName>>[0];` (skipping zero-arg components, non-JSX hooks, and module-only files).
+- `poly function add --component` / `--type component` now automatically regenerates the TypeScript SDK after publishing unless `--skip-generate` is passed.
+- Component functions now support local source navigation (`F12` / Go to Definition) via `--type component`, `--component`, or `polyConfig: PolyComponentFunction`, linking both context property signatures (`<context>.d.ts.map`) and exported symbols (`components/<contextName>.d.ts.map`).
+- Exported `type`, `interface`, `enum`, and `export type { ... }` declarations from component modules (including generic type parameters) are now re-exported under `namespace <context>` so callers can use `import type { myapp } from 'polyapi'` with zero runtime imports.
+
 ### 0.28.11
 
 - Canopy v2 applications can now use npm packages from components. `poly application add` walks the components reachable from the application's `--root` routes, builds a code-split ESM bundle for the third-party packages their compiled `code` imports, uploads each file under `/thirdPartyBundles/{app}-{env}/{fileName}` via presigned S3 URLs, and saves the specifier-to-filename map in `config.thirdPartyImports`.

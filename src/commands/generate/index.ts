@@ -76,6 +76,7 @@ const prepareDir = async (polyPath: string, temp = false) => {
   fs.mkdirSync(libPath, { recursive: true });
   fs.mkdirSync(`${libPath}/api`);
   fs.mkdirSync(`${libPath}/client`);
+  fs.mkdirSync(`${libPath}/components`);
   fs.mkdirSync(`${libPath}/auth`);
   fs.mkdirSync(`${libPath}/webhooks`);
   fs.mkdirSync(`${libPath}/subscriptions`);
@@ -625,6 +626,11 @@ const generateSingleCustomFunction = async (
   }
 
   const [customFunction] = specs;
+
+  if (!customFunction) {
+    shell.echo(chalk.yellow('Function spec not found; skipping regenerate.'));
+    return;
+  }
 
   if (prevSpecs.some((prevSpec) => prevSpec.id === customFunction.id)) {
     specs = prevSpecs.map((prevSpec) => {

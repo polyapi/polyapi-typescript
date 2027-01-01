@@ -1,4 +1,4 @@
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'path';
 import shell from 'shelljs';
@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { parseDeployComment } from '../../transpiler';
 import { Specification } from '../../types';
 
-export type LocalSourceKind = 'server-function' | 'client-function';
+export type LocalSourceKind = 'server-function' | 'client-function' | 'component-function';
 
 export type LocalSymbolSpan = {
   startLine: number;
@@ -152,7 +152,7 @@ type MappingPoint = {
 
 type NavigableMember = {
   name: string;
-  isMethod: boolean;
+  memberKind: 'method' | 'property' | 'other';
   startLine: number;
   startColumn: number;
   endLine: number;
@@ -164,7 +164,10 @@ export const localSourceKey = (context: string, name: string): string =>
 
 export const countLinkableFunctions = (specs: Specification[]): number =>
   specs.filter(
-    (spec) => spec.type === 'serverFunction' || spec.type === 'customFunction',
+    (spec) =>
+      spec.type === 'serverFunction'
+      || spec.type === 'customFunction'
+      || spec.type === 'componentFunction',
   ).length;
 
 export const resolveRepoRoot = (startDir = process.cwd()): string => {
@@ -199,6 +202,7 @@ export const toRepoRelativePath = (
 const kindForTypeText = (typeText: string): LocalSourceKind | undefined => {
   if (typeText.includes('PolyServerFunction')) return 'server-function';
   if (typeText.includes('PolyClientFunction')) return 'client-function';
+  if (typeText.includes('PolyComponentFunction')) return 'component-function';
   return undefined;
 };
 
@@ -316,6 +320,7 @@ const readPolyConfigs = (sourceFile: ts.SourceFile): PolyConfigHit[] => {
 
 const FUNCTION_ADD_VALUE_FLAGS = new Set([
   'context',
+  'type',
   'description',
   'logs',
   'generateContexts',
@@ -364,6 +369,7 @@ const readFunctionAddComment = (line: string): Omit<ReceiptHit, 'id'> | undefine
   let context = '';
   let server = false;
   let client = false;
+  let component = false;
   const positionals: string[] = [];
   const rest = tokens.slice(addIndex + 1);
   for (let index = 0; index < rest.length; index += 1) {
@@ -384,19 +390,30 @@ const readFunctionAddComment = (line: string): Omit<ReceiptHit, 'id'> | undefine
       client = inline !== 'false';
       continue;
     }
+    if (flag === 'component') {
+      component = inline !== 'false';
+      continue;
+    }
     if (!FUNCTION_ADD_VALUE_FLAGS.has(flag)) continue;
     const value = inline ?? (rest[index + 1]?.startsWith('-') ? undefined : rest[index + 1]);
     if (inline === undefined && value !== undefined) index += 1;
     if (flag === 'context' && value) context = value;
+    if (flag === 'type' && value) {
+      const normalized = value.toLowerCase();
+      if (normalized === 'server') server = true;
+      else if (normalized === 'client') client = true;
+      else if (normalized === 'component') component = true;
+    }
   }
 
   const name = positionals[0];
-  if (!name || !context || server === client) return undefined;
+  const typeCount = [server, client, component].filter(Boolean).length;
+  if (!name || !context || typeCount !== 1) return undefined;
   return {
     key: localSourceKey(context, name),
     context,
     name,
-    kind: server ? 'server-function' : 'client-function',
+    kind: server ? 'server-function' : client ? 'client-function' : 'component-function',
   };
 };
 
@@ -458,6 +475,14 @@ const findLocalSymbolSpan = (
     else if (ts.isVariableDeclaration(node)) consider(2, node.name);
     else if (ts.isMethodDeclaration(node)) consider(3, ts.isIdentifier(node.name) ? node.name : undefined);
     else if (ts.isFunctionExpression(node)) consider(4, node.name);
+    else if (
+      ts.isTypeAliasDeclaration(node)
+      || ts.isInterfaceDeclaration(node)
+      || ts.isClassDeclaration(node)
+      || ts.isEnumDeclaration(node)
+    ) {
+      consider(5, node.name);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
@@ -634,6 +659,7 @@ export const discoverLocalSources = async (
 const kindForSpec = (type: string): LocalSourceKind | undefined => {
   if (type === 'serverFunction') return 'server-function';
   if (type === 'customFunction') return 'client-function';
+  if (type === 'componentFunction') return 'component-function';
   return undefined;
 };
 
@@ -733,12 +759,16 @@ const memberName = (
 
 const collectNavigableMembers = (sourceFile: ts.SourceFile): NavigableMember[] => {
   const members: NavigableMember[] = [];
-  const pushName = (name: ts.Node, text: string, isMethod: boolean) => {
+  const pushName = (
+    name: ts.Node,
+    text: string,
+    memberKind: 'method' | 'property' | 'other',
+  ) => {
     const start = sourceFile.getLineAndCharacterOfPosition(name.getStart(sourceFile));
     const end = sourceFile.getLineAndCharacterOfPosition(name.getEnd());
     members.push({
       name: text,
-      isMethod,
+      memberKind,
       startLine: start.line,
       startColumn: start.character,
       endLine: end.line,
@@ -748,26 +778,148 @@ const collectNavigableMembers = (sourceFile: ts.SourceFile): NavigableMember[] =
   const visit = (node: ts.Node) => {
     if (ts.isMethodSignature(node)) {
       const name = memberName(node.name);
-      if (name) pushName(name.node, name.text, true);
+      if (name) pushName(name.node, name.text, 'method');
+    } else if (ts.isPropertySignature(node)) {
+      const name = memberName(node.name);
+      if (name) pushName(name.node, name.text, 'property');
     } else if (
-      ts.isPropertySignature(node)
-      || ts.isInterfaceDeclaration(node)
+      ts.isInterfaceDeclaration(node)
       || ts.isTypeAliasDeclaration(node)
       || ts.isFunctionDeclaration(node)
       || ts.isEnumDeclaration(node)
     ) {
       if (node.name) {
         const name = memberName(node.name);
-        if (name) pushName(name.node, name.text, false);
+        if (name) pushName(name.node, name.text, 'other');
       }
     } else if (ts.isModuleDeclaration(node) && node.name) {
       const name = memberName(node.name);
-      if (name) pushName(name.node, name.text, false);
+      if (name) pushName(name.node, name.text, 'other');
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
   return members;
+};
+
+const collectDeclaredExportNames = (sourceFile: ts.SourceFile): Array<{ name: string; node: ts.Node }> => {
+  const exports: Array<{ name: string; node: ts.Node }> = [];
+  for (const stmt of sourceFile.statements) {
+    const isExported = ts.canHaveModifiers(stmt)
+      && !!ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (!isExported) continue;
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) exports.push({ name: decl.name.text, node: decl.name });
+      }
+    } else if (
+      (ts.isFunctionDeclaration(stmt)
+        || ts.isClassDeclaration(stmt)
+        || ts.isEnumDeclaration(stmt)
+        || ts.isInterfaceDeclaration(stmt)
+        || ts.isTypeAliasDeclaration(stmt))
+      && stmt.name
+    ) {
+      exports.push({ name: stmt.name.text, node: stmt.name });
+    }
+  }
+  return exports;
+};
+
+export const planComponentModuleNavigation = (options: {
+  dtsText: string;
+  dtsPath: string;
+  spec: LinkableSpec;
+  index: LocalSourceIndex;
+  repoRoot: string;
+}): { dtsText: string; linked: number; map?: { path: string; text: string } } => {
+  const entry = selectLocalSource(
+    options.index.get(localSourceKey(options.spec.context || '', options.spec.name)),
+    options.spec,
+  );
+  if (!entry || entry.kind !== 'component-function') {
+    return { dtsText: options.dtsText, linked: 0 };
+  }
+
+  let localContents: string;
+  try {
+    localContents = readFileSync(entry.absolutePath, 'utf8');
+  } catch {
+    return { dtsText: options.dtsText, linked: 0 };
+  }
+
+  const normalizedDtsPath = path.normalize(options.dtsPath);
+  const dtsFile = ts.createSourceFile(
+    normalizedDtsPath,
+    options.dtsText,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const localFile = ts.createSourceFile(
+    entry.absolutePath,
+    localContents,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindFor(entry.absolutePath),
+  );
+
+  const points: MappingPoint[] = [];
+  const linkedNames = new Set<string>();
+  for (const exported of collectDeclaredExportNames(dtsFile)) {
+    const symbol = findLocalSymbolSpan(localFile, exported.name);
+    const dtsSpan = spanOfNode(dtsFile, exported.node);
+    if (
+      symbol.startLine === 0
+      && symbol.startColumn === 0
+      && symbol.endLine === 0
+      && symbol.endColumn === 0
+    ) {
+      points.push({ generatedLine: dtsSpan.startLine, generatedColumn: dtsSpan.startColumn });
+      continue;
+    }
+    points.push({
+      generatedLine: dtsSpan.startLine,
+      generatedColumn: dtsSpan.startColumn,
+      sourceIndex: 0,
+      sourceLine: symbol.startLine,
+      sourceColumn: symbol.startColumn,
+    });
+    points.push({
+      generatedLine: dtsSpan.endLine,
+      generatedColumn: dtsSpan.endColumn,
+      sourceIndex: 0,
+      sourceLine: symbol.endLine,
+      sourceColumn: symbol.endColumn,
+    });
+    linkedNames.add(exported.name);
+  }
+
+  if (!linkedNames.size) return { dtsText: options.dtsText, linked: 0 };
+
+  const mapDirectory = path.dirname(normalizedDtsPath);
+  const relativeToRepo = path.relative(mapDirectory, path.resolve(options.repoRoot));
+  const sourceRoot = relativeToRepo && relativeToRepo !== '.'
+    ? `${relativeToRepo.split(path.sep).join('/')}/`
+    : '';
+  const fileName = path.basename(normalizedDtsPath);
+  const map = {
+    version: 3,
+    file: fileName,
+    sourceRoot,
+    sources: [entry.relativePath],
+    names: [] as string[],
+    mappings: encodeMappings(points),
+  };
+  const base = options.dtsText.endsWith('\n') ? options.dtsText : `${options.dtsText}\n`;
+  return {
+    dtsText: `${base}//# sourceMappingURL=${fileName}.map\n`,
+    linked: linkedNames.size,
+    map: {
+      path: `${normalizedDtsPath}.map`,
+      text: `${JSON.stringify(map)}\n`,
+    },
+  };
 };
 
 const shortSpecName = (name: string): string => name.split('.').pop() || name;
@@ -813,7 +965,12 @@ export const planLocalSourceNavigation = (options: {
   const points: MappingPoint[] = [];
   const linkedNames = new Set<string>();
   for (const member of collectNavigableMembers(sourceFile)) {
-    const entry = member.isMethod ? linkByName.get(member.name) : undefined;
+    const candidate = linkByName.get(member.name);
+    const entry = candidate
+      && ((candidate.kind === 'component-function' && member.memberKind === 'property')
+        || (candidate.kind !== 'component-function' && member.memberKind === 'method'))
+      ? candidate
+      : undefined;
     if (!entry) {
       // TypeScript's declaration-map consumer uses the next mapping when a
       // position is not exact. Guard every other name so F12 stays on the .d.ts.

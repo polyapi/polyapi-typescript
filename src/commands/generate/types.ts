@@ -6,6 +6,7 @@ import chalk from 'chalk';
 import shell from 'shelljs';
 
 import {
+  ComponentFunctionSpecification,
   FunctionPropertyType,
   ObjectPropertyType,
   PropertySpecification,
@@ -32,10 +33,12 @@ import {
   toCamelCase
 } from '../../utils';
 import { getVariableValueTypeDeclarations } from './variTypes';
+import { appendInferredPropsType } from '../../component/compile';
 import {
   countLinkableFunctions,
   LocalLinkStats,
   LocalSourceDiscovery,
+  planComponentModuleNavigation,
   planLocalSourceNavigation,
 } from './localSources';
 
@@ -649,6 +652,213 @@ const getSpecificationsTypeDeclarations = async (
   ].join('\n');
 };
 
+const hasExportModifier = (node: ts.Node) =>
+  ts.canHaveModifiers(node) &&
+  !!ts
+    .getModifiers(node)
+    ?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+
+const hasMatchingValueExport = (dts: string, exportName: string): boolean => {
+  const sourceFile = ts.createSourceFile(
+    'component.d.ts',
+    dts,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  for (const stmt of sourceFile.statements) {
+    if (ts.isVariableStatement(stmt) && hasExportModifier(stmt)) {
+      if (
+        stmt.declarationList.declarations.some(
+          (decl) => ts.isIdentifier(decl.name) && decl.name.text === exportName,
+        )
+      ) {
+        return true;
+      }
+    }
+    if (
+      (ts.isFunctionDeclaration(stmt) ||
+        ts.isClassDeclaration(stmt) ||
+        ts.isEnumDeclaration(stmt)) &&
+      hasExportModifier(stmt) &&
+      stmt.name?.text === exportName
+    ) {
+      return true;
+    }
+    if (
+      ts.isExportDeclaration(stmt) &&
+      !stmt.isTypeOnly &&
+      stmt.exportClause &&
+      ts.isNamedExports(stmt.exportClause) &&
+      stmt.exportClause.elements.some(
+        (element) => !element.isTypeOnly && element.name.text === exportName,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const rewritePolyApiSpecifiers = (dts: string): string => {
+  const sourceFile = ts.createSourceFile(
+    'component.d.ts',
+    dts,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const replacements: Array<{ start: number; end: number; quote: string }> = [];
+  const checkLiteral = (literal: ts.Node | undefined) => {
+    if (
+      literal &&
+      ts.isStringLiteral(literal) &&
+      literal.text === 'polyapi'
+    ) {
+      const start = literal.getStart(sourceFile);
+      const end = literal.getEnd();
+      const raw = dts.slice(start, end);
+      replacements.push({
+        start,
+        end,
+        quote: raw.startsWith("'") ? "'" : '"',
+      });
+    }
+  };
+
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      checkLiteral(node.moduleSpecifier);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument)
+    ) {
+      checkLiteral(node.argument.literal);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  let updated = dts;
+  for (const r of replacements.sort((a, b) => b.start - a.start)) {
+    updated =
+      updated.slice(0, r.start) + `${r.quote}../index${r.quote}` + updated.slice(r.end);
+  }
+  return updated;
+};
+
+const collectComponentTypeExports = (
+  dts: string,
+  moduleRef: string,
+): string[] => {
+  const sourceFile = ts.createSourceFile(
+    'component.d.ts',
+    dts,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const pushType = (
+    name: string,
+    typeParameters?: ts.NodeArray<ts.TypeParameterDeclaration>,
+  ) => {
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    if (typeParameters?.length) {
+      const lhs = typeParameters.map((p) => p.getText(sourceFile)).join(', ');
+      const rhs = typeParameters.map((p) => p.name.text).join(', ');
+      lines.push(`export type ${name}<${lhs}> = ${moduleRef}.${name}<${rhs}>;`);
+    } else {
+      lines.push(`export type ${name} = ${moduleRef}.${name};`);
+    }
+  };
+
+  for (const stmt of sourceFile.statements) {
+    if (
+      (ts.isTypeAliasDeclaration(stmt)
+        || ts.isInterfaceDeclaration(stmt)
+        || ts.isEnumDeclaration(stmt))
+      && hasExportModifier(stmt)
+      && stmt.name
+    ) {
+      const typeParameters =
+        ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)
+          ? stmt.typeParameters
+          : undefined;
+      pushType(stmt.name.text, typeParameters);
+    } else if (
+      ts.isExportDeclaration(stmt)
+      && stmt.exportClause
+      && ts.isNamedExports(stmt.exportClause)
+    ) {
+      for (const element of stmt.exportClause.elements) {
+        if (stmt.isTypeOnly || element.isTypeOnly) {
+          pushType(element.name.text);
+        }
+      }
+    }
+  }
+  return lines;
+};
+
+const toComponentDeclaration = (
+  libPath: string,
+  pathPrefix: string,
+  specification: ComponentFunctionSpecification,
+  discovery?: LocalSourceDiscovery,
+) => {
+  const name = specification.name.split('.').pop();
+  const dts = specification.typeDeclarations?.trim();
+  if (pathPrefix !== '.' || !dts) {
+    return { name, type: 'any', typeNamespace: '' };
+  }
+
+  const componentsDir = `${libPath}/components`;
+  fs.mkdirSync(componentsDir, { recursive: true });
+  const moduleDtsPath = `${componentsDir}/${specification.contextName}.d.ts`;
+  let rewritten = appendInferredPropsType(
+    `${rewritePolyApiSpecifiers(dts)}\n`,
+    name,
+  );
+  if (discovery) {
+    try {
+      const plan = planComponentModuleNavigation({
+        dtsText: rewritten,
+        dtsPath: moduleDtsPath,
+        spec: specification,
+        index: discovery.index,
+        repoRoot: discovery.repoRoot,
+      });
+      if (plan.map) fs.writeFileSync(plan.map.path, plan.map.text);
+      rewritten = plan.dtsText;
+    } catch {
+      // Source map generation must not fail declaration generation.
+    }
+  }
+  fs.writeFileSync(moduleDtsPath, rewritten);
+
+  const moduleRef = `import("./components/${specification.contextName}")`;
+  const typeExports = collectComponentTypeExports(rewritten, moduleRef);
+  const typeNamespace = typeExports.length
+    ? `namespace ${name} {\n${typeExports.join('\n')}\n}`
+    : '';
+
+  if (hasMatchingValueExport(rewritten, name)) {
+    return {
+      name,
+      type: `typeof ${moduleRef}.${name} & typeof ${moduleRef}`,
+      typeNamespace,
+    };
+  }
+  return {
+    name,
+    type: `typeof ${moduleRef}`,
+    typeNamespace,
+  };
+};
+
 const generateTSContextDeclarationFile = async (
   libPath: string,
   context: Context,
@@ -663,6 +873,8 @@ const generateTSContextDeclarationFile = async (
   );
   const contextPaths =
     context.path === '' ? [] : context.path.split('.').map(toPascalCase);
+  const rawContextPaths =
+    context.path === '' ? [] : context.path.split('.');
 
   const typeDeclarations = await getSpecificationsTypeDeclarations(
     contextPaths.join('.'),
@@ -745,11 +957,27 @@ const generateTSContextDeclarationFile = async (
     };
   };
 
+  const componentDeclarations = specifications
+    .filter((spec) => spec.type === 'componentFunction')
+    .map((spec) =>
+      toComponentDeclaration(
+        libPath,
+        pathPrefix,
+        spec as ComponentFunctionSpecification,
+        discovery,
+      ),
+    );
+  const componentTypeNamespaces = componentDeclarations
+    .map((decl) => decl.typeNamespace)
+    .filter(Boolean)
+    .join('\n');
+
   const outputPath = `${libPath}/${pathPrefix}/${context.fileName}`;
   let output = await prettyPrint(
     template({
       interfaceName: context.interfaceName,
       contextPaths,
+      rawContextPaths,
       typeDeclarations,
       functionDeclarations: specifications
         .filter((spec) => 'function' in spec)
@@ -760,11 +988,8 @@ const generateTSContextDeclarationFile = async (
       schemaDeclarations: specifications
         .filter((spec) => spec.type === 'schema')
         .map(toSchemaDeclaration),
-      componentDeclarations: specifications
-        .filter((spec) => spec.type === 'componentFunction')
-        .map((spec) => ({
-          name: spec.name.split('.').pop(),
-        })),
+      componentDeclarations,
+      componentTypeNamespaces,
       subContexts,
     }),
   );
